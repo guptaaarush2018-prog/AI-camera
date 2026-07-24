@@ -715,7 +715,12 @@
   // one every 2 s, after ~2 s of everyone reacting to the change.
   const HEADWAY = 2.0, STARTUP = 2.0;
   const AMBER = 3.0, ALLRED = 1.5;
-  const FIXED_GREEN = 30, MIN_GREEN = 8, MAX_GREEN = 55, SWITCH_MARGIN = 2.5;
+  const FIXED_GREEN = 30, MIN_GREEN = 8, MAX_GREEN = 55;
+  // A minor approach is "starved" once one of its vehicles has waited this long;
+  // that is what lets a quiet side road pre-empt a busy main road, and it is a
+  // wait time — not a queue count — so ten cars that just arrived do not outrank
+  // two that have sat through a whole cycle.
+  const STARVE = 45.0;
   const TIME_SCALE = 5;                 // simulated seconds per real second
 
   const W = 360, H = 330, CX = 180, CY = 158;
@@ -728,10 +733,16 @@
   const APPROACHES = ["n", "e", "s", "w"];
   const FREEFLOW = SPAWN / SPEED;
 
+  // Arrivals per second per approach. A junction with two phases and ~9 s of
+  // switching lost each cycle can clear roughly 0.2 veh/s on a critical lane, so
+  // every figure here is held below that — otherwise demand outruns capacity, the
+  // queue grows without bound and the picture becomes a frozen wall of cars that
+  // never discharges. "Heavy" is lopsided and busy, not oversaturated; the
+  // upstream buffer in step() is the backstop if it ever is.
   const RATES = {
-    light:   { n: .030, s: .030, e: .080, w: .080 },
-    typical: { n: .050, s: .050, e: .150, w: .150 },
-    heavy:   { n: .060, s: .060, e: .210, w: .210 },
+    light:   { n: .028, s: .028, e: .070, w: .070 },
+    typical: { n: .045, s: .045, e: .110, w: .110 },
+    heavy:   { n: .060, s: .060, e: .140, w: .140 },
   };
 
   // ── Deterministic arrivals, shared by both controllers ──────
@@ -772,6 +783,12 @@
       this.t = 0;
       this.cursor = 0;
       this.queues = { n: [], e: [], s: [], w: [] };
+      // An approach can only physically hold a road's worth of vehicles. Anything
+      // beyond that waits off-screen upstream in `buffer` and is admitted as space
+      // frees — the same spill-back a real queue does up the street. It keeps the
+      // animation bounded no matter how oversaturated the demand, so the display
+      // never degenerates into a heap of boxes stacked on the spawn point.
+      this.buffer = { n: [], e: [], s: [], w: [] };
       this.nextGo = { n: 0, e: 0, s: 0, w: 0 };
       this.moving = [];
       this.group = "EW";
@@ -790,18 +807,30 @@
       for (const ap of GROUPS[group]) this.nextGo[ap] = this.t + STARTUP;
     }
 
-    // Vehicle-seconds of delay waiting on a group, weighted by size. This is
-    // what decides who gets green: it grows while an approach is ignored, so
-    // a starved side road eventually outranks a busy main road on its own.
-    pressure(group) {
-      let sum = 0;
+    // The longest any vehicle on a group has been waiting beyond free-flow. This
+    // is what decides an interruption: a starved approach is one holding a vehicle
+    // that has waited too long, regardless of how few are behind it — the opposite
+    // of "whoever has the most cars wins", which starves quiet roads.
+    maxWait(group) {
+      let worst = 0;
       for (const ap of GROUPS[group]) {
         for (const v of this.queues[ap]) {
           const wait = this.t - v.arrive - FREEFLOW;
-          if (wait > 0) sum += wait * v.pcu;
+          if (wait > worst) worst = wait;
         }
       }
-      return sum;
+      return worst;
+    }
+
+    // A new arrival can only be placed if the rearmost car it would sit behind has
+    // pulled far enough forward to leave a full slot at the spawn point; otherwise
+    // it waits in the upstream buffer rather than overlapping the last box.
+    canAdmit(ap) {
+      const q = this.queues[ap];
+      if (!q.length) return true;
+      let rear = -Infinity;
+      for (const v of q) if (v.d > rear) rear = v.d;
+      return rear <= SPAWN - (LEN.truck + GAP);
     }
 
     queuedIn(group) {
@@ -811,13 +840,23 @@
     step(dt) {
       this.t += dt;
 
+      // Due arrivals join the upstream buffer; the buffer then feeds the visible
+      // queue as fast as there is room for a box. A vehicle keeps its true arrival
+      // time throughout, so waiting off-screen still counts against the metrics —
+      // the buffer bounds the *picture*, not the demand it represents.
       while (this.cursor < this.arrivals.length && this.arrivals[this.cursor].t <= this.t) {
         const a = this.arrivals[this.cursor++];
-        this.queues[a.ap].push({
-          ap: a.ap, arrive: a.t, pcu: a.pcu, heavy: a.heavy,
-          len: a.heavy ? LEN.truck : LEN.car,
-          d: SPAWN, spd: 0, released: false,
-        });
+        this.buffer[a.ap].push(a);
+      }
+      for (const ap of APPROACHES) {
+        while (this.buffer[ap].length && this.canAdmit(ap)) {
+          const a = this.buffer[ap].shift();
+          this.queues[ap].push({
+            ap: a.ap, arrive: a.t, pcu: a.pcu, heavy: a.heavy,
+            len: a.heavy ? LEN.truck : LEN.car,
+            d: SPAWN, spd: 0, released: false,
+          });
+        }
       }
 
       this.stateT += dt;
@@ -870,13 +909,14 @@
       const theirsWaiting = this.queuedIn(other);
       this.flag = "";
 
+      const starved = this.maxWait(other) > STARVE;
       if (this.stateT >= MAX_GREEN) {
         this.flag = "max";                       // safety layer forces the change
         this.setState("amber");
       } else if (this.stateT >= MIN_GREEN) {
-        const starved = this.pressure(other) > this.pressure(this.group) * SWITCH_MARGIN;
+        // End on a gap-out (my queue is empty) or to rescue a starved other side.
         if (theirsWaiting > 0 && (mineWaiting === 0 || starved)) this.setState("amber");
-      } else if (this.pressure(other) > this.pressure(this.group) * SWITCH_MARGIN) {
+      } else if (theirsWaiting > 0 && starved) {
         this.flag = "held";                      // safety layer refuses to cut it short
       }
     }
@@ -917,7 +957,10 @@
     }
 
     get meanWait() { return this.cleared ? this.delaySum / this.cleared : 0; }
-    get queued() { return APPROACHES.reduce((n, ap) => n + this.queues[ap].length, 0); }
+    get queued() {
+      return APPROACHES.reduce(
+        (n, ap) => n + this.queues[ap].length + this.buffer[ap].length, 0);
+    }
   }
 
   // ── Drawing ─────────────────────────────────────────────────
