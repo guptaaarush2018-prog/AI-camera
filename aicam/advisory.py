@@ -96,6 +96,70 @@ def _num(v: Any, name: str, lo: float = 0.0) -> float:
     return float(v)
 
 
+@dataclass(frozen=True)
+class Timing:
+    """Signal timing from a site config's `timing` section."""
+
+    cycle_s: float
+    intergreen_s: float
+    limits: dict[str, GreenLimits]
+
+
+def load_timing(cfg: dict[str, Any]) -> Timing | None:
+    """Timing from a site config's optional `timing` section, or None.
+
+    None means the caller keeps passing cycle, intergreen and limits to
+    `advise()` by hand. These are the safety layer's numbers, copied here so the
+    advice is usable; the safety layer still enforces its own. Malformed input
+    raises ValueError rather than being defaulted: wrong limits would make the
+    advice look valid while the safety layer rejects it.
+
+    Every approach drawn in the zones needs limits, and no others may appear,
+    since `advise()` requires limits and demand to cover the same approaches.
+    The minimums plus intergreen must fit in the cycle.
+    """
+    sec = cfg.get("timing")
+    if sec is None:
+        return None
+    if not isinstance(sec, dict):
+        raise ValueError("timing: must be an object")
+    cycle = _timing_num(sec.get("cycle_s"), "timing.cycle_s", 1e-9)
+    inter = _timing_num(sec.get("intergreen_s", 0.0), "timing.intergreen_s", 0.0)
+    raw = sec.get("approaches")
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError("timing.approaches: must be a non-empty object")
+    ours = {z["approach"] for z in cfg.get("zones", [])}
+    if ours and set(raw) != ours:
+        missing, extra = sorted(ours - set(raw)), sorted(set(raw) - ours)
+        raise ValueError(f"timing.approaches: missing {missing}, no zone for {extra}"
+                         if missing and extra else
+                         f"timing.approaches: missing {missing}" if missing else
+                         f"timing.approaches: no zone for {extra}")
+    limits: dict[str, GreenLimits] = {}
+    for a, d in raw.items():
+        where = f"timing.approaches.{a}"
+        if not isinstance(d, dict):
+            raise ValueError(f"{where}: must be an object")
+        lo = _timing_num(d.get("min_green"), f"{where}.min_green", 0.0)
+        hi = _timing_num(d.get("max_green"), f"{where}.max_green", 0.0)
+        if lo > hi:
+            raise ValueError(f"{where}: min_green {lo} is over max_green {hi}")
+        limits[a] = GreenLimits(lo, hi)
+    if inter >= cycle:
+        raise ValueError(f"timing: intergreen_s {inter} leaves no green in a {cycle} s cycle")
+    need = sum(l.min_green for l in limits.values()) + inter
+    if need > cycle + 1e-9:
+        raise ValueError(f"timing: minimum greens plus intergreen add up to {need} s, "
+                         f"over the {cycle} s cycle")
+    return Timing(cycle, inter, limits)
+
+
+def _timing_num(v: Any, name: str, lo: float) -> float:
+    if v is None:
+        raise ValueError(f"{name}: required")
+    return _num(v, name, lo)
+
+
 def advise(
     demand: dict[str, ApproachDemand],
     limits: dict[str, GreenLimits],

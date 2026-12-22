@@ -28,6 +28,15 @@
     "e": {"stop_line": [[640, 690], [1280, 690]], "limit_m": 80},
     "n": {"stop_line": [[60, 690], [560, 690]], "limit_m": 45}
   },
+  "timing": {
+    "_comment": "Example only. Copy these from the signal controller, not from us: the safety layer enforces its own. intergreen_s is the amber plus all-red lost per cycle (two phases at 4 s each here). min_green 10 s is a common floor for a through movement; max_green caps one approach's share. Every approach in the zones needs an entry. Without this section callers pass the values to advise() themselves.",
+    "cycle_s": 90,
+    "intergreen_s": 8,
+    "approaches": {
+      "e": {"min_green": 10, "max_green": 60},
+      "n": {"min_green": 10, "max_green": 50}
+    }
+  },
   "zones": [
     {
       "name": "eb-left",
