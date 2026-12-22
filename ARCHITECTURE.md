@@ -91,8 +91,11 @@ requires. Min and max green and the intergreen time are inputs from the safety l
 still enforces them. Accumulated delay (6.3) now weights each approach's need by
 `1 + delay / 60 vehicle-seconds`: `DemandMonitor.delay()` sums how long each vehicle in the
 current queue has been stopped, and the sum falls to zero as the queue discharges, so the
-monitor needs no signal state. It is not wired to anything, and the queue-length override
-is not built.
+monitor needs no signal state. The queue-length override (6.3) is built too:
+`DemandMonitor.queue_m()` measures how far back the queue reaches from a stop line set in
+the site config, in metres through the homography, and an approach whose queue reaches 0.8
+of its configured storage gets green first, up to its max green while the others keep their
+minimum. It is not wired to anything.
 
 ---
 

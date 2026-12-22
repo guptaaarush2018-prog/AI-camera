@@ -32,6 +32,13 @@ NEIGHBOUR_TIMEOUT_S = 3.0
 # engineer tuning for fairness against throughput should overrule it.
 DELAY_SCALE_S = 60.0
 
+# Share of an approach's spillback limit at which its queue overrides the split.
+# Below 1 for two reasons: the queue is measured to the last car's ground point,
+# so it reads up to a vehicle length short, and a queue still growing at 80%
+# will be at 100% before the next cycle's green arrives. Our choice; an
+# engineer with short storage should raise or lower it per site.
+OVERRIDE_AT = 0.8
+
 
 @dataclass(frozen=True)
 class ApproachDemand:
@@ -41,12 +48,15 @@ class ApproachDemand:
     clear the standing queue (ARCHITECTURE.md 6.3). `rate_per_min` is
     DemandMonitor.rate(approach): vehicles arriving per minute. `delay_s` is
     DemandMonitor.delay(approach): vehicle-seconds already waited; leave it
-    at zero to split on clearance and arrivals alone.
+    at zero to split on clearance and arrivals alone. `queue_m` is
+    DemandMonitor.queue_m(approach): how far back the queue reaches, in
+    metres; None where it is not measured, which never triggers an override.
     """
 
     clearance_s: float
     rate_per_min: float
     delay_s: float = 0.0
+    queue_m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -70,11 +80,14 @@ class Recommendation:
     need_s: dict[str, float] = field(default_factory=dict)
     # The delay multiplier applied to each need; all 1.0 when nobody waits.
     weight: dict[str, float] = field(default_factory=dict)
+    # Approaches whose queue reached the spillback override; empty if none.
+    override: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {"green": self.green, "source": self.source, "reason": self.reason,
                 "cycle_s": self.cycle_s, "intergreen_s": self.intergreen_s,
-                "need_s": self.need_s, "weight": self.weight}
+                "need_s": self.need_s, "weight": self.weight,
+                "override": self.override}
 
 
 def _num(v: Any, name: str, lo: float = 0.0) -> float:
@@ -95,6 +108,8 @@ def advise(
     timeout_s: float = NEIGHBOUR_TIMEOUT_S,
     headway_s: float = SATURATION_HEADWAY,
     delay_scale_s: float = DELAY_SCALE_S,
+    spillback_m: dict[str, float] | None = None,
+    override_at: float = OVERRIDE_AT,
 ) -> Recommendation:
     """Split `cycle_s - intergreen_s` seconds of green across the approaches.
 
@@ -118,6 +133,17 @@ def advise(
     weight is 1 and the split is the unweighted one. The clamps still apply
     after weighting, so delay can never push an approach past max green.
 
+    Queue length is not part of that score; it is an interrupt (6.3). An
+    approach whose `queue_m` reaches `override_at` of its `spillback_m` limit
+    is about to block the junction upstream, which no later green can undo.
+    Overriding approaches are served first: together they get as much of their
+    max green as the others' min greens leave room for, shared between them by
+    how full their storage is (queue_m / spillback_m) and clamped to their own
+    min/max. The rest split what is left by the weighted need as usual. So an
+    override can take green from others down to their minimum but never below
+    it, and never past its own maximum. An approach with no limit, or no
+    queue_m, never overrides; with neither anywhere the result is unchanged.
+
     Raises ValueError on bad input or an infeasible cycle (the minimums do not
     fit, or the maximums cannot fill it). Raising rather than guessing is the
     safe answer: the caller falls back to the controller's own plan.
@@ -132,6 +158,16 @@ def advise(
     timeout_s = _num(timeout_s, "timeout_s", 1e-9)
     headway_s = _num(headway_s, "headway_s", 1e-9)
     delay_scale_s = _num(delay_scale_s, "delay_scale_s", 1e-9)
+    override_at = _num(override_at, "override_at", 1e-9)
+    if override_at > 1:
+        raise ValueError(f"override_at must be at most 1, got {override_at}")
+    spill: dict[str, float] = {}
+    for a, v in (spillback_m or {}).items():
+        if a not in demand:
+            raise ValueError(f"spillback_m for unknown approach {a!r}")
+        spill[a] = _num(v, f"spillback_m[{a}]")
+        if spill[a] <= 0:
+            raise ValueError(f"spillback_m[{a}] must be over 0, got {v!r}")
     avail = cycle_s - intergreen_s
     if avail <= 0:
         raise ValueError(f"intergreen_s {intergreen_s} leaves no green in a {cycle_s} s cycle")
@@ -156,6 +192,12 @@ def advise(
         _num(d.clearance_s, f"{a}.clearance_s")
         rates[a] = _num(d.rate_per_min, f"{a}.rate_per_min")
         weight[a] = 1.0 + _num(d.delay_s, f"{a}.delay_s") / delay_scale_s
+        if d.queue_m is not None:
+            _num(d.queue_m, f"{a}.queue_m")
+    # How full each approach's storage is; >= override_at means spillback.
+    fill = {a: demand[a].queue_m / spill[a] for a in spill
+            if demand[a].queue_m is not None}
+    over = sorted(a for a, f in fill.items() if f >= override_at)
 
     source, reason = "local", "no neighbour links or no fresh neighbour data"
     if neighbour_arrivals:
@@ -185,15 +227,32 @@ def advise(
     # Multiplying leaves a zero need at zero. In practice that cannot hide a
     # wait: DemandMonitor only counts delay for queued vehicles, and a queue
     # always has clearance time.
-    green = _split({a: need[a] * weight[a] for a in need}, lo, hi, avail)
-    if not any(need.values()):
+    score = {a: need[a] * weight[a] for a in need}
+    if over:
+        rest = [a for a in demand if a not in over]
+        # As much max green as the others' minimums allow; the global checks
+        # above guarantee this lies between the overriders' min and max sums.
+        take = min(sum(hi[a] for a in over), avail - sum(lo[a] for a in rest))
+        green = _split({a: fill[a] for a in over}, {a: lo[a] for a in over},
+                       {a: hi[a] for a in over}, take)
+        if rest:
+            green.update(_split({a: score[a] for a in rest}, {a: lo[a] for a in rest},
+                                {a: hi[a] for a in rest},
+                                round(avail - sum(green.values()), 6)))
+        green = {a: green[a] for a in demand}
+    else:
+        green = _split(score, lo, hi, avail)
+    if over:
+        reason += "; spillback override on " + ", ".join(
+            f"{a} (queue {demand[a].queue_m:.0f} m of {spill[a]:.0f} m)" for a in over)
+    if not any(need.values()) and not over:
         reason += "; no demand anywhere, split evenly"
     elif any(w != 1.0 for w in weight.values()):
         top = max(weight, key=lambda a: weight[a])
         reason += f"; delay weighting, most on {top} (x{weight[top]:.2f})"
     return Recommendation(green, source, reason, cycle_s, intergreen_s,
                           {a: round(v, 2) for a, v in need.items()},
-                          {a: round(w, 3) for a, w in weight.items()})
+                          {a: round(w, 3) for a, w in weight.items()}, over)
 
 
 def _split(need: dict[str, float], lo: dict[str, float], hi: dict[str, float],
@@ -238,7 +297,11 @@ def _split(need: dict[str, float], lo: dict[str, float], hi: dict[str, float],
 
 
 def demand_from_monitor(monitor: Any, approaches: list[str]) -> dict[str, ApproachDemand]:
-    """Read ApproachDemand for each approach from a DemandMonitor."""
+    """Read ApproachDemand for each approach from a DemandMonitor.
+
+    `queue_m` is None unless the monitor has a homography and a stop line for
+    the approach, so an uncalibrated camera can never trigger an override.
+    """
     return {a: ApproachDemand(monitor.clearance_seconds(a), monitor.rate(a),
-                              monitor.delay(a))
+                              monitor.delay(a), monitor.queue_m(a))
             for a in approaches}

@@ -5,11 +5,12 @@ Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a
 ## What works
 - Detection (Hailo, stock YOLOv8s), tracking, video-file input, lane zones, and demand measurement (queue, arrival rate, turning split) are built.
 - Speeds are in m/s when the zone config has a `"homography"` block (four pixel points and their positions in metres): the tracker converts, and `DemandMonitor` counts a vehicle as queued below 1 m/s. Without the block it falls back to px/s and the old 15 px/s threshold. `extra["speed_unit"]` says which.
-- MQTT state publisher built (`aicam/mqtt.py`, schema in `docs/mqtt-schema.md`), checked with a fake client only; never run against a broker or paho. Subscriber side built too (`aicam/neighbours.py`), same fake-client testing, not wired into `main.py`. Not built: signing, CBOR. Signal advisory is a stub (`aicam/advisory.py`), not wired in.
+- MQTT state publisher built (`aicam/mqtt.py`, schema in `docs/mqtt-schema.md`), checked with a fake client only; never run against a broker or paho. Subscriber side built too (`aicam/neighbours.py`), same fake-client testing, not wired into `main.py`. Not built: signing, CBOR. Signal advisory is a stub (`aicam/advisory.py`), not wired in. Since 2026-12-22 it has the queue-length override from ARCHITECTURE.md 6.3: queue length in metres comes from `DemandMonitor.queue_m()` (needs the homography and a `spillback` section in the site config with a stop line and `limit_m` per approach), and a queue at 0.8 of its limit takes green ahead of the weighted split, inside min/max green. `queue_m` is not in the published MQTT snapshot yet.
 - Everything is validated only on synthetic input, not real traffic footage.
 - `index.html` is the pitch site and adaptive-vs-fixed simulation.
 
 ## Tests (run 2026-12-22, on the Mac, system `python3`)
+- All ten `tests/check_*.py` pass with `.venv/bin/python` (2026-12-22, after the spillback override). `main.py --help` runs, and `main.py --detector motion --zones config/int-04.example.json` runs end to end on a generated clip.
 - `tests/check_tracking.py`: passed (all 7 checks).
 - `tests/check_zones.py`: passed (all 12 checks).
 - `tests/check_video.py`: now passes on the Mac (2026-12-22), see "Mac venv" below.

@@ -130,6 +130,73 @@ assert rec.green["n"] > rec.green["e"] and rec.weight["n"] > 1, rec
 print("ok: delay from DemandMonitor", {a: round(x.delay_s, 1) for a, x in dm.items()}, rec.green)
 
 
+# Spillback override (ARCHITECTURE.md 6.3): queue length is an interrupt.
+base = advise(D, LIM, 90)
+# No queue data, or queue data with no limit, or a queue under the line: unchanged.
+Dq = {"n": D["n"], "e": ApproachDemand(10.0, 6.0, queue_m=55.0)}
+for rec in (advise(Dq, LIM, 90), advise(D, LIM, 90, spillback_m={"e": 60.0}),
+            advise({**Dq, "e": ApproachDemand(10.0, 6.0, queue_m=40.0)}, LIM, 90,
+                   spillback_m={"e": 60.0})):
+    assert rec.green == base.green and rec.reason == base.reason and rec.override == [], rec
+print("ok: no override without a queue past the line", base.green)
+
+# A queue at 55 of 60 m takes its max green, ahead of an equal weighted share.
+rec = advise(Dq, LIM, 90, spillback_m={"e": 60.0})
+assert rec.override == ["e"] and rec.green == {"n": 30.0, "e": 60.0}, rec
+assert "spillback override on e (queue 55 m of 60 m)" in rec.reason, rec.reason
+assert rec.as_dict()["override"] == ["e"]
+# ...even against a starved, heavily weighted other approach: an interrupt, not a score.
+rec = advise({"n": ApproachDemand(30.0, 12.0, 600.0), "e": Dq["e"]}, LIM, 90,
+             spillback_m={"e": 60.0})
+assert rec.green == {"n": 30.0, "e": 60.0}, rec.green
+print("ok: spillback queue overrides the weighted split", rec.green, rec.reason)
+
+# Others keep their minimum: a short cycle caps the override below max green.
+rec = advise(Dq, LIM, 50, spillback_m={"e": 60.0})
+assert rec.green == {"n": 10.0, "e": 40.0}, rec.green
+# A low max green caps it from above; the others absorb the rest.
+rec = advise(Dq, {"n": GreenLimits(10, 60), "e": GreenLimits(10, 25)}, 80,
+             spillback_m={"e": 60.0})
+assert rec.green == {"n": 55.0, "e": 25.0}, rec.green
+print("ok: override clamped by others' min and its own max", rec.green)
+
+# Two overriding approaches share by how full their storage is; the third
+# keeps its minimum, and the weighted split still covers it.
+L3 = {a: GreenLimits(10, 60) for a in "nes"}
+D3 = {"n": ApproachDemand(10.0, 6.0, queue_m=100.0), "e": ApproachDemand(10.0, 6.0, queue_m=48.0),
+      "s": ApproachDemand(20.0, 20.0, 300.0)}
+rec = advise(D3, L3, 100, intergreen_s=10, spillback_m={"n": 100.0, "e": 60.0})
+assert rec.override == ["e", "n"], rec.override
+assert rec.green["s"] == 10.0 and total(rec) == 90, rec.green
+assert abs(rec.green["n"] - 80 * 1.0 / 1.8) < 0.11 and abs(rec.green["e"] - 80 * 0.8 / 1.8) < 0.11, rec.green
+print("ok: two overrides split by storage fill", rec.green)
+
+# Totals and clamps hold over a sweep of awkward inputs.
+for cyc in (40, 57.3, 90, 133.7, 170):
+    for q in (0.0, 47.9, 48.0, 75.0, 500.0):
+        for ig in (0, 7.5):
+            if cyc - ig < 30 or cyc - ig > 180:
+                continue
+            D4 = {"n": ApproachDemand(10.0, 6.0, queue_m=q), "e": ApproachDemand(3.0, 1.0, 90.0, q / 2),
+                  "s": ApproachDemand(0.0, 0.0)}
+            r = advise(D4, L3, cyc, intergreen_s=ig, spillback_m={"n": 60.0, "e": 30.0})
+            assert abs(total(r) - (cyc - ig)) < 1e-6, (cyc, q, ig, r.green)
+            assert all(9.999 <= g <= 60.001 for g in r.green.values()), r.green
+print("ok: totals exact and clamps hold under override")
+
+# demand_from_monitor fills queue_m when the monitor can measure it.
+from aicam.homography import Homography
+H = Homography.from_points([(0, 0), (1000, 0), (1000, 1000), (0, 1000)],
+                           [(0, 100), (100, 100), (100, 0), (0, 0)])
+mon2 = DemandMonitor(zm, homography=H, stop_lines={"n": ((0, 700), (100, 700))})
+mon2.update([Detection("car", 0.9, 30, 120, 70, 150)], 0.0)    # ground at y=150: 55 m back
+dm = demand_from_monitor(mon2, ["n", "e"])
+assert abs(dm["n"].queue_m - 55.0) < 1e-6 and dm["e"].queue_m is None, dm
+rec = advise(dm, LIM, 90, spillback_m={"n": 60.0})
+assert rec.override == ["n"] and rec.green["n"] == 60.0, rec
+print("ok: queue_m from DemandMonitor triggers the override", rec.green)
+
+
 def rejects(word, *a, **kw):
     try:
         advise(*a, **kw)
@@ -154,4 +221,11 @@ rejects("delay_scale_s", D, LIM, 90, delay_scale_s=0)
 rejects("unknown approaches", D, LIM, 90, neighbour_arrivals={"s": 5.0})
 rejects("neighbour_arrivals", D, LIM, 90, neighbour_arrivals={"n": -2.0})
 rejects("neither", D, LIM, 90, neighbour_arrivals={"n": 5.0}, now=T0)
+rejects("queue_m", {**D, "n": ApproachDemand(0, 0, 0, -1.0)}, LIM, 90, spillback_m={"n": 60})
+rejects("queue_m", {**D, "n": ApproachDemand(0, 0, 0, float("inf"))}, LIM, 90)
+rejects("spillback_m[n]", D, LIM, 90, spillback_m={"n": 0})
+rejects("spillback_m[n]", D, LIM, 90, spillback_m={"n": -10})
+rejects("unknown approach", D, LIM, 90, spillback_m={"s": 60})
+rejects("override_at", D, LIM, 90, override_at=0)
+rejects("override_at", D, LIM, 90, override_at=1.5)
 print("ok: bad input raises")
