@@ -48,6 +48,7 @@ rejects(lambda c: c["timing"].update(intergreen_s=90), "no green")
 rejects(lambda c: c["timing"].update(cycle_s=25), "over the 25")  # 10 + 10 + 8 > 25
 rejects(lambda c: A(c)["e"].update(max_green=30) or A(c)["n"].update(max_green=30),
         "under the 90")  # 30 + 30 + 8 < 90
+rejects(lambda c: A(c)["e"].update(max_green=85), "longer than the 90")  # 85 + 8 > 90
 rejects(lambda c: c["timing"].update(approaches={}), "non-empty")
 rejects(lambda c: A(c).update(e=[]), "must be an object")
 rejects(lambda c: c.update(timing=[]), "object")
