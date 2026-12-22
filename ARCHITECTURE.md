@@ -97,12 +97,22 @@ the site config, in metres through the homography, and an approach whose queue r
 of its configured storage gets green first, up to its max green while the others keep their
 minimum.
 
+The same interrupt runs from the other end. Neighbours publish their queue length `m`, and
+an optional `neighbours.downstream` list in the site config says which neighbour approach
+each of our approaches feeds and how much storage that road has. When a fresh neighbour
+reports that queue at 0.8 of it, our approach is held to its min green: cars released into
+a full road stop inside our junction and block the cross traffic. A hold beats our own
+spillback override on the same approach, and if the others' max greens cannot use the time,
+the held approach keeps what is left. Neighbours' accumulated delay `d` is deliberately not
+an input: it says whose turn it is at their stop line, which our green cannot serve, and
+the flow it stands for reaches us in `r` anyway.
+
 The advice now runs in `main.py`, log only. With a `timing` section in the site config,
 `aicam/advisory_log.py` calls `advise()` every 10 s of source time (`--advise-every`) and
 prints the split to stderr; it has no other output and drives no signal. With
 `--neighbours` and `--mqtt-host`, an `MqttSubscriber` listens to the neighbours named in the
-config's `neighbours` links on the same client as the publisher, and the logger asks it for
-expected arrivals at each tick. The subscriber has already dropped stale (over `timeout_s`,
+config's `neighbours` links and `downstream` entries on the same client as the publisher,
+and the logger asks it for expected arrivals and downstream queue fill at each tick. The subscriber has already dropped stale (over `timeout_s`,
 default 3 s, on the wall clock against the message's own `t`), faulty and offline
 neighbours, so an empty answer gives `local` advice and anything else can give
 `coordinated`. Without paho-mqtt, links or a broker host, the node says so and logs local

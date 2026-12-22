@@ -10,7 +10,9 @@ Neighbour input comes in through `arrivals`, a callable returning expected
 arrivals per minute on our approaches (`MqttSubscriber.expected_arrivals`).
 The subscriber already drops stale, faulty and offline neighbours, so an empty
 answer means "no information" and the advice is local; without the callable
-it is always local.
+it is always local. `fill` works the same way for the downstream hold: a
+callable returning how full the neighbour queue each approach feeds is
+(`MqttSubscriber.downstream_fill`).
 """
 
 import sys
@@ -35,7 +37,8 @@ class AdvisoryLogger:
                  every_s: float = DEFAULT_EVERY_S,
                  spillback_m: dict[str, float] | None = None,
                  out: TextIO | None = None,
-                 arrivals: Callable[[], dict[str, float]] | None = None) -> None:
+                 arrivals: Callable[[], dict[str, float]] | None = None,
+                 fill: Callable[[], dict[str, float]] | None = None) -> None:
         if every_s <= 0:
             raise ValueError(f"every_s must be over 0, got {every_s}")
         self.monitor = monitor
@@ -45,6 +48,7 @@ class AdvisoryLogger:
         self.spillback_m = spillback_m or None
         self.out = out
         self.arrivals = arrivals
+        self.fill = fill
         self._next: float | None = None
 
     def __call__(self, frame: Frame) -> None:
@@ -72,7 +76,8 @@ class AdvisoryLogger:
                          self.timing.limits, self.timing.cycle_s,
                          intergreen_s=self.timing.intergreen_s,
                          neighbour_arrivals=self.arrivals() if self.arrivals else None,
-                         spillback_m=self.spillback_m)
+                         spillback_m=self.spillback_m,
+                         downstream_fill=self.fill() if self.fill else None)
         except ValueError as e:
             # advise() raises instead of guessing; in a log that is a result too.
             return f"advice t={at:.1f}s none: {e}"
@@ -85,7 +90,8 @@ class AdvisoryLogger:
 def make_advisory_logger(cfg: dict[str, Any], monitor: Any, approaches: list[str],
                          every_s: float = DEFAULT_EVERY_S,
                          out: TextIO | None = None,
-                         arrivals: Callable[[], dict[str, float]] | None = None
+                         arrivals: Callable[[], dict[str, float]] | None = None,
+                         fill: Callable[[], dict[str, float]] | None = None
                          ) -> AdvisoryLogger | None:
     """An AdvisoryLogger for a site config, or None if it should not run.
 
@@ -100,4 +106,4 @@ def make_advisory_logger(cfg: dict[str, Any], monitor: Any, approaches: list[str
     if timing is None:
         return None
     spill = {a: s.limit_m for a, s in load_spillback(cfg).items()}
-    return AdvisoryLogger(monitor, approaches, timing, every_s, spill, out, arrivals)
+    return AdvisoryLogger(monitor, approaches, timing, every_s, spill, out, arrivals, fill)

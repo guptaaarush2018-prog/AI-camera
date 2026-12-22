@@ -104,7 +104,12 @@ expected arrivals/min on our approach A = sum over links into A of share x r
 An approach with no fresh link is left out of the result, so "no information"
 is distinguishable from "nothing coming" (0.0). An approach with some fresh
 links counts only those, which underestimates and so leans toward local control.
-It uses `r` only; queue and platoon timing need the Phase 3 advisory.
+It uses `r` only. The queue length `m` is read separately, through the site
+config's `neighbours.downstream` entries: `downstream_fill()` gives, for each of
+our approaches, the neighbour's `m` over the storage limit we configured for
+that road (the fuller one if an approach feeds several). A null `m` or a stale
+neighbour leaves the approach out. The advisory holds an approach to min green
+at 0.8. `d` is not used by a receiver; see `advise()` for why.
 
 ## Follow-ups
 

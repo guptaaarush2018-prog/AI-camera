@@ -235,6 +235,86 @@ def load_timeout(cfg: dict[str, Any], default: float = 3.0) -> float:
     return float(v)
 
 
+@dataclass
+class Downstream:
+    """A neighbour approach that our green on `from_approach` feeds.
+
+    The reverse of a Link: traffic leaving our `from_approach` queues next at
+    `to_node`'s `to_approach` (their naming). `limit_m` is that queue's
+    storage, the road between the two stop lines, less a car length or so:
+    when their queue reaches back this far, our green toward it has nowhere to
+    go and fills our junction. Site configuration, like `share`: the neighbour
+    does not publish its limits.
+    """
+
+    from_approach: str
+    to_node: str
+    to_approach: str
+    limit_m: float
+
+
+def load_downstream(cfg: dict[str, Any]) -> list[Downstream]:
+    """Entries from the optional `neighbours.downstream` list; none means [].
+
+    Malformed entries raise, for the same reason as `load_links`: a dropped
+    entry looks like "the road ahead is clear".
+    """
+    sec = cfg.get("neighbours")
+    if sec is None:
+        return []
+    if not isinstance(sec, dict):
+        raise ValueError("neighbours: must be an object")
+    raw = sec.get("downstream", [])
+    if not isinstance(raw, list):
+        raise ValueError("neighbours.downstream: must be a list")
+    ours = {z["approach"] for z in cfg.get("zones", [])}
+    me = sec.get("node") or cfg.get("site")
+    out: list[Downstream] = []
+    seen: set[tuple[str, str, str]] = set()
+    for i, d in enumerate(raw):
+        where = f"neighbours.downstream[{i}]"
+        if not isinstance(d, dict):
+            raise ValueError(f"{where}: must be an object")
+        for k in ("from_approach", "to_node", "to_approach"):
+            if not isinstance(d.get(k), str) or not d[k]:
+                raise ValueError(f"{where}: {k} must be a non-empty string")
+        lim = d.get("limit_m")
+        if not _num(lim) or lim <= 0:
+            raise ValueError(f"{where}: limit_m must be a number over 0, got {lim!r}")
+        if d["to_node"] == me:
+            raise ValueError(f"{where}: to_node {me!r} is this site itself")
+        if d["from_approach"] not in ours:
+            raise ValueError(f"{where}: from_approach {d['from_approach']!r} has no zone "
+                             f"(approaches: {sorted(ours)})")
+        key = (d["from_approach"], d["to_node"], d["to_approach"])
+        if key in seen:
+            raise ValueError(f"{where}: duplicate entry {key}")
+        seen.add(key)
+        out.append(Downstream(*key, float(lim)))
+    return out
+
+
+def downstream_fill(state: NeighbourState, downstream: list[Downstream]) -> dict[str, float]:
+    """How full the road ahead of each of our approaches is, from fresh neighbours.
+
+    Neighbour queue `m` over `limit_m`, the largest where one approach feeds
+    several (one full exit is enough to block the box). Approaches with no
+    fresh neighbour, or whose neighbour sends `m: null`, are left out: unknown
+    is not empty, but it is not a reason to hold green either, so the advice
+    stays local. The neighbour's `d` is not read; see advise().
+    """
+    out: dict[str, float] = {}
+    for ds in downstream:
+        m = state.fresh(ds.to_node)
+        if m is None or ds.to_approach not in m.ap:
+            continue
+        q = m.ap[ds.to_approach].get("m")
+        if q is None:
+            continue
+        out[ds.from_approach] = max(out.get(ds.from_approach, 0.0), q / ds.limit_m)
+    return {a: round(f, 3) for a, f in out.items()}
+
+
 def expected_arrivals(state: NeighbourState, links: list[Link]) -> dict[str, float]:
     """Expected arrivals per minute on each of our approaches, from fresh neighbours.
 
@@ -254,16 +334,20 @@ def expected_arrivals(state: NeighbourState, links: list[Link]) -> dict[str, flo
 
 
 class MqttSubscriber:
-    """Wires a client to a NeighbourState for the neighbours named in `links`.
+    """Wires a client to a NeighbourState for the neighbours named in `links`
+    and `downstream`.
 
     Takes a connected paho-shaped client; nothing here imports paho.
     """
 
-    def __init__(self, client: Any, state: NeighbourState, links: list[Link]):
+    def __init__(self, client: Any, state: NeighbourState, links: list[Link],
+                 downstream: list[Downstream] | None = None):
         self.client = client
         self.state = state
         self.links = links
-        self.nodes = sorted({ln.from_node for ln in links})
+        self.downstream = list(downstream or [])
+        self.nodes = sorted({ln.from_node for ln in links}
+                            | {ds.to_node for ds in self.downstream})
         client.on_message = self._on_message
 
     def start(self) -> None:
@@ -286,3 +370,6 @@ class MqttSubscriber:
 
     def expected_arrivals(self) -> dict[str, float]:
         return expected_arrivals(self.state, self.links)
+
+    def downstream_fill(self) -> dict[str, float]:
+        return downstream_fill(self.state, self.downstream)

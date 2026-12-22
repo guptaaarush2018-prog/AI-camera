@@ -6,7 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from aicam.mqtt import build_message, encode
-from aicam.neighbours import Link, NeighbourState, expected_arrivals, load_links, load_timeout
+from aicam.neighbours import (Downstream, Link, NeighbourState, downstream_fill,
+                              expected_arrivals, load_downstream, load_links, load_timeout)
 from aicam.zones import ZoneMap
 
 T0 = 1753180800.0
@@ -74,3 +75,47 @@ assert st.ingest(msg)
 out = expected_arrivals(st, links)
 assert out == {"n": 6.0, "e": 3.0}, out   # INT-05 has no data, so INT-05's link adds nothing
 print("ok: expected arrivals from loaded links", out)
+
+# downstream: the example loads, the section is optional, bad entries raise
+ds = load_downstream(cfg)
+assert ds == [Downstream("e", "INT-05", "e", 120.0)], ds
+assert load_downstream(nocfg) == [] and load_downstream({**nocfg, "neighbours": {}}) == []
+
+
+def rejects_ds(mutate, word):
+    c = copy.deepcopy(cfg)
+    mutate(c)
+    try:
+        load_downstream(c)
+    except ValueError as e:
+        assert word in str(e), (word, str(e))
+        return
+    raise AssertionError(f"accepted bad downstream ({word})")
+
+
+S = lambda c: c["neighbours"]["downstream"]
+rejects_ds(lambda c: S(c)[0].update(limit_m=0), "limit_m")
+rejects_ds(lambda c: S(c)[0].update(limit_m=True), "limit_m")
+rejects_ds(lambda c: S(c)[0].pop("limit_m"), "limit_m")
+rejects_ds(lambda c: S(c)[0].update(from_approach="s"), "no zone")
+rejects_ds(lambda c: S(c)[0].update(to_node="INT-04"), "itself")
+rejects_ds(lambda c: S(c)[0].update(to_approach=""), "to_approach")
+rejects_ds(lambda c: S(c).append(dict(S(c)[0])), "duplicate")
+rejects_ds(lambda c: c["neighbours"].update(downstream={}), "list")
+print("ok: downstream entries load and bad ones raise")
+
+# fill = their m / our limit, the fuller exit wins, null m and stale data say nothing
+two = ds + [Downstream("e", "INT-03", "w", 50.0)]
+st = NeighbourState(clock=lambda: T0 + 1)
+assert downstream_fill(st, two) == {}
+st.ingest(encode(build_message("INT-05", T0, 1, {"e": {"q": 9, "r": 4.0, "c": 20.0, "m": 60.0}})))
+assert downstream_fill(st, two) == {"e": 0.5}
+st.ingest(encode(build_message("INT-03", T0, 1, {"w": {"q": 9, "r": 4.0, "c": 20.0, "m": 45.0}})))
+assert downstream_fill(st, two) == {"e": 0.9}
+nul = NeighbourState(clock=lambda: T0 + 1)
+nul.ingest(encode(build_message("INT-05", T0, 1, {"e": {"q": 9, "r": 4.0, "c": 20.0, "m": None}})))
+assert downstream_fill(nul, ds) == {}
+late = NeighbourState(clock=lambda: T0 + 10)
+late.ingest(encode(build_message("INT-05", T0, 1, {"e": {"q": 9, "r": 4.0, "c": 20.0, "m": 110.0}})))
+assert downstream_fill(late, ds) == {}
+print("ok: downstream fill from fresh neighbours only")

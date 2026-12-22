@@ -103,3 +103,42 @@ print("ok: an offline neighbour gives local advice")
 plain = make_advisory_logger(cfg, FakeMonitor(), ["e", "n"], every_s=10)
 assert " local " in plain.line(10.0)
 print("ok: without neighbour input the advice is local")
+
+# Downstream: the example config says e's green feeds INT-05's e approach,
+# 120 m of storage. INT-05 reports 110 m queued there, so e is held to min.
+from aicam.neighbours import load_downstream
+clk2 = Clock(T0 + 30)
+client2 = FakeClient()
+sub2 = MqttSubscriber(client2, NeighbourState(clock=clk2), links, load_downstream(cfg))
+sub2.start()
+assert ("traffic/int-05/state", 0) in client2.subs, client2.subs
+out2 = io.StringIO()
+log2 = make_advisory_logger(cfg, FakeMonitor(), ["e", "n"], every_s=10, out=out2,
+                            arrivals=sub2.expected_arrivals, fill=sub2.downstream_fill)
+before = log2.line(30.0)
+assert " local " in before, before
+
+
+def int05_state(t, seq, m, d=0.0):
+    return encode(build_message("INT-05", t, seq,
+                                {"e": {"q": 15, "r": 3.0, "c": 32.0, "d": d, "m": m}}))
+
+
+client2.deliver("traffic/int-05/state", int05_state(clk2.t, 1, m=110.0))
+held = log2.line(30.0)
+assert " coordinated " in held and "holding e (92% of storage)" in held, held
+# n is capped at 50 s, so e keeps the 32 s nobody else can use
+assert greens(held) == {"e": 32.0, "n": 50.0} and greens(before)["e"] > 10.0, (held, before)
+print("ok: full downstream queue holds e in the log:", held)
+
+# Neighbour delay: a much longer wait at INT-05 gives the same line.
+client2.deliver("traffic/int-05/state", int05_state(clk2.t, 2, m=110.0, d=9000.0))
+assert log2.line(30.0) == held
+# A short queue there: no hold.
+client2.deliver("traffic/int-05/state", int05_state(clk2.t, 3, m=20.0))
+assert "holding" not in log2.line(30.0) and greens(log2.line(30.0)) == greens(before)
+# Stale: back to the local line.
+client2.deliver("traffic/int-05/state", int05_state(clk2.t, 4, m=110.0))
+clk2.t += 5
+assert log2.line(35.0).replace("t=35.0s", "t=30.0s") == before
+print("ok: neighbour delay changes nothing; short or stale queue gives no hold")

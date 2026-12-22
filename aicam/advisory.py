@@ -82,12 +82,14 @@ class Recommendation:
     weight: dict[str, float] = field(default_factory=dict)
     # Approaches whose queue reached the spillback override; empty if none.
     override: list[str] = field(default_factory=list)
+    # Approaches held to min green because the neighbour queue they feed is full.
+    held: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {"green": self.green, "source": self.source, "reason": self.reason,
                 "cycle_s": self.cycle_s, "intergreen_s": self.intergreen_s,
                 "need_s": self.need_s, "weight": self.weight,
-                "override": self.override}
+                "override": self.override, "held": self.held}
 
 
 def _num(v: Any, name: str, lo: float = 0.0) -> float:
@@ -186,6 +188,7 @@ def advise(
     delay_scale_s: float = DELAY_SCALE_S,
     spillback_m: dict[str, float] | None = None,
     override_at: float = OVERRIDE_AT,
+    downstream_fill: dict[str, float] | None = None,
 ) -> Recommendation:
     """Split `cycle_s - intergreen_s` seconds of green across the approaches.
 
@@ -219,6 +222,25 @@ def advise(
     override can take green from others down to their minimum but never below
     it, and never past its own maximum. An approach with no limit, or no
     queue_m, never overrides; with neither anywhere the result is unchanged.
+
+    `downstream_fill` is `downstream_fill(...)` from aicam/neighbours.py: for
+    each of our approaches, how full the neighbour queue its green feeds is
+    (their `m` over the storage limit in our config). It is the same interrupt
+    seen from the other end: at `override_at` or more, green toward that queue
+    has nowhere to go, and cars that pull out stop inside our junction and
+    block the cross traffic. So the approach is held to its min green (the
+    safety layer guarantees that much anyway) and the rest goes to the others.
+    A hold beats our own spillback override on the same approach: releasing a
+    queue into a full road moves it into the junction, which is worse. If the
+    others' max greens cannot use the time, held approaches share the
+    shortfall evenly, so the greens still fill the cycle. It is neighbour data,
+    so `neighbours_at`/`now` staleness drops it with the arrivals.
+
+    Neighbours' accumulated delay `d` is deliberately not an input. It says
+    whose turn it is at *their* stop line, which our split cannot serve: their
+    waiting cars reach us only after their own green, and that flow is already
+    in `r`. Weighting our green by it would let one junction's fairness metric
+    decide another's.
 
     Raises ValueError on bad input or an infeasible cycle (the minimums do not
     fit, or the maximums cannot fill it). Raising rather than guessing is the
@@ -276,27 +298,43 @@ def advise(
     over = sorted(a for a, f in fill.items() if f >= override_at)
 
     source, reason = "local", "no neighbour links or no fresh neighbour data"
-    if neighbour_arrivals:
+    held: list[str] = []
+    if neighbour_arrivals or downstream_fill:
         if (neighbours_at is None) != (now is None):
             raise ValueError("give both neighbours_at and now, or neither")
-        unknown = set(neighbour_arrivals) - set(demand)
-        if unknown:
-            # Links are checked against our zones when loaded, so this is a
-            # mismatch between config and caller; dropping it would look like
-            # "nothing is coming".
-            raise ValueError(f"neighbour arrivals for unknown approaches {sorted(unknown)}")
-        for a, r in neighbour_arrivals.items():
-            _num(r, f"neighbour_arrivals[{a}]")
+        for name, vals in (("neighbour_arrivals", neighbour_arrivals),
+                           ("downstream_fill", downstream_fill)):
+            unknown = set(vals or {}) - set(demand)
+            if unknown:
+                # Links are checked against our zones when loaded, so this is
+                # a mismatch between config and caller; dropping it would look
+                # like "nothing is coming" or "the road ahead is clear".
+                raise ValueError(f"{name.replace('_', ' ')} for unknown approaches {sorted(unknown)}")
+            for a, v in (vals or {}).items():
+                _num(v, f"{name}[{a}]")
         age = None if now is None else now - neighbours_at
         if age is not None and age > timeout_s:
             reason = f"neighbour data {age:.1f} s old, over {timeout_s} s: ignored"
         else:
-            raised = sorted(a for a, r in neighbour_arrivals.items() if r > rates[a])
-            for a in raised:
-                rates[a] = float(neighbour_arrivals[a])
             source = "coordinated"
-            reason = ("neighbour platoon raised " + ", ".join(raised) if raised
-                      else "neighbour data fresh, below local rates")
+            if neighbour_arrivals:
+                raised = sorted(a for a, r in neighbour_arrivals.items() if r > rates[a])
+                for a in raised:
+                    rates[a] = float(neighbour_arrivals[a])
+                reason = ("neighbour platoon raised " + ", ".join(raised) if raised
+                          else "neighbour data fresh, below local rates")
+            else:
+                reason = "neighbour data fresh, no arrivals forecast"
+            held = sorted(a for a, f in (downstream_fill or {}).items() if f >= override_at)
+    if held:
+        over = [a for a in over if a not in held]
+        # Held approaches top out at their minimum, unless the others' max
+        # greens cannot fill the cycle; then they share what is left over.
+        short = avail - sum(hi[a] for a in demand if a not in held) \
+            - sum(lo[a] for a in held)
+        cap = ({a: lo[a] for a in held} if short <= 1e-9 else
+               _split({a: 1.0 for a in held}, lo, hi, sum(lo[a] for a in held) + short))
+        hi = {**hi, **cap}
 
     need = {a: demand[a].clearance_s + rates[a] / 60.0 * cycle_s * headway_s
             for a in demand}
@@ -321,6 +359,9 @@ def advise(
     if over:
         reason += "; spillback override on " + ", ".join(
             f"{a} (queue {demand[a].queue_m:.0f} m of {spill[a]:.0f} m)" for a in over)
+    if held:
+        reason += "; downstream queue full, holding " + ", ".join(
+            f"{a} ({downstream_fill[a]:.0%} of storage)" for a in held)
     if not any(need.values()) and not over:
         reason += "; no demand anywhere, split evenly"
     elif any(w != 1.0 for w in weight.values()):
@@ -328,41 +369,54 @@ def advise(
         reason += f"; delay weighting, most on {top} (x{weight[top]:.2f})"
     return Recommendation(green, source, reason, cycle_s, intergreen_s,
                           {a: round(v, 2) for a, v in need.items()},
-                          {a: round(w, 3) for a, w in weight.items()}, over)
+                          {a: round(w, 3) for a, w in weight.items()}, over, held)
 
 
 def _split(need: dict[str, float], lo: dict[str, float], hi: dict[str, float],
            avail: float) -> dict[str, float]:
     """Proportional split clamped to [lo, hi], summing exactly to `avail`.
 
-    Water-filling: clamp whatever falls outside its bounds, fix it, and share
-    what is left among the rest in proportion to need. Each pass fixes at least
-    one approach, so it ends within len(need) passes.
+    Water-filling: find the scale k with sum(clamp(k * need, lo, hi)) = avail,
+    by bisection, since that sum only grows with k. The caller has checked that
+    the minimums fit and the maximums fill. An earlier fix-and-repeat version
+    pinned an approach to its minimum before finding that the rest hit their
+    maximums, and with three or more approaches its greens could fall short
+    of the cycle.
+
+    Zero need stays at minimum while anyone with need has room. If those with
+    need all reach their maximum, the zero-need approaches share the rest
+    evenly; with no need anywhere the whole split is even.
     """
-    fixed: dict[str, float] = {}
-    free = set(need)
-    while free:
-        left = avail - sum(fixed.values())
-        w = {a: need[a] for a in free}
-        total = sum(w.values())
-        if total <= 0:
-            w = {a: 1.0 for a in free}   # no demand: an even split
-            total = float(len(free))
-        trial = {a: left * w[a] / total for a in free}
-        under = {a for a in free if trial[a] < lo[a]}
-        over = {a for a in free if trial[a] > hi[a]}
-        # Clamp only one side per pass: fixing the minimums first can push the
-        # rest over their maximums, and the next pass sees that.
-        clamp = under or over
-        if not clamp:
-            fixed.update(trial)
+    pos = [a for a in need if need[a] > 0]
+    if not pos:
+        need, pos = {a: 1.0 for a in need}, list(need)
+    zero = [a for a in need if a not in pos]
+    if sum(hi[a] for a in pos) + sum(lo[a] for a in zero) < avail:
+        fixed = {a: hi[a] for a in pos}
+        rest = avail - sum(fixed.values())
+        fixed.update(_split({a: 1.0 for a in zero}, lo, hi, rest))
+        return {a: fixed[a] for a in need}
+    left = avail - sum(lo[a] for a in zero)
+    clamp = lambda k: {a: min(hi[a], max(lo[a], k * need[a])) for a in pos}
+    k0, k1 = 0.0, max(hi[a] / need[a] for a in pos)
+    for _ in range(200):
+        k = (k0 + k1) / 2
+        if sum(clamp(k).values()) < left:
+            k0 = k
+        else:
+            k1 = k
+    fixed = clamp(k1)
+    # Bisection leaves a residue far below the 0.1 s rounding; give it to an
+    # approach strictly inside its bounds, which exists unless all are clamped.
+    resid = left - sum(fixed.values())
+    for a in pos:
+        if lo[a] < fixed[a] < hi[a]:
+            fixed[a] += resid
             break
-        for a in clamp:
-            fixed[a] = lo[a] if a in under else hi[a]
-        free -= clamp
+    fixed.update({a: lo[a] for a in zero})
     # Round for the controller, then put the rounding residue on an approach
     # with room for it, so the total stays exact to 0.1 s.
-    out = {a: round(v, 1) for a, v in fixed.items()}
+    out = {a: round(fixed[a], 1) for a in need}
     resid = round(avail - sum(out.values()), 1)
     if resid:
         for a in sorted(out, key=lambda a: -need[a]):

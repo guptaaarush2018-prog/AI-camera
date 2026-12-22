@@ -165,24 +165,24 @@ def main():
         # Appended, so it runs after the tracker — it needs IDs to tell an
         # arrival from a vehicle it already counted, and speed to spot a queue.
         pipeline.processors.append(monitor)
-        links = []
+        links, downstream = [], []
         if args.neighbours:
-            from aicam.neighbours import load_links
-            links = load_links(cfg)
+            from aicam.neighbours import load_downstream, load_links
+            links, downstream = load_links(cfg), load_downstream(cfg)
             if not args.mqtt_host:
                 print("--neighbours needs --mqtt-host: neighbour input off, "
                       "advice local only", file=sys.stderr)
-                links = []
-            elif not links:
-                print(f"--neighbours: no links in {args.zones}, advice local only",
-                      file=sys.stderr)
+                links, downstream = [], []
+            elif not links and not downstream:
+                print(f"--neighbours: no links or downstream in {args.zones}, "
+                      "advice local only", file=sys.stderr)
         paho = None
         if args.mqtt_host:
             # Lazy, like the detectors: paho is not a dependency of the rest.
             try:
                 import paho.mqtt.client as paho
             except ImportError:
-                if not links:
+                if not links and not downstream:
                     sys.exit("--mqtt-host needs paho-mqtt: "
                              ".venv/bin/python -m pip install paho-mqtt")
                 # Neighbour input is optional by design (ARCHITECTURE.md 8):
@@ -190,7 +190,7 @@ def main():
                 print("paho-mqtt not installed: not publishing, neighbour input off, "
                       "advice local only (.venv/bin/python -m pip install paho-mqtt)",
                       file=sys.stderr)
-                links = []
+                links, downstream = [], []
         subscriber = None
         if paho is not None:
             from aicam.mqtt import MqttPublisher
@@ -198,12 +198,12 @@ def main():
                 if hasattr(paho, "CallbackAPIVersion") else paho.Client()
             # The publisher sets the last will, which must precede connect.
             publisher = MqttPublisher(client, monitor)
-            if links:
+            if links or downstream:
                 from aicam.neighbours import MqttSubscriber, NeighbourState, load_timeout
                 # Wall clock: message `t` is the neighbour's epoch time, so this
                 # is right for the camera and for a video replayed live alike.
                 subscriber = MqttSubscriber(
-                    client, NeighbourState(timeout_s=load_timeout(cfg)), links)
+                    client, NeighbourState(timeout_s=load_timeout(cfg)), links, downstream)
                 # Subscribe on every connect: a reconnect drops subscriptions.
                 # *args covers paho 1.x and 2.x callback signatures.
                 client.on_connect = lambda *_: subscriber.start()
@@ -216,7 +216,8 @@ def main():
         # After the monitor, which it reads. Log only: it has no output but stderr.
         advisor = make_advisory_logger(
             cfg, monitor, list(zone_map.approaches), args.advise_every,
-            arrivals=subscriber.expected_arrivals if subscriber else None)
+            arrivals=subscriber.expected_arrivals if subscriber else None,
+            fill=subscriber.downstream_fill if subscriber else None)
         if advisor is not None:
             pipeline.processors.append(advisor)
             print(f"advisory logging on, every {args.advise_every:g}s of source time "

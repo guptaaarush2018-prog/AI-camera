@@ -229,3 +229,65 @@ rejects("unknown approach", D, LIM, 90, spillback_m={"s": 60})
 rejects("override_at", D, LIM, 90, override_at=0)
 rejects("override_at", D, LIM, 90, override_at=1.5)
 print("ok: bad input raises")
+
+# Three or more approaches: the greens still fill the cycle when the busy ones
+# hit their max (the old fix-and-repeat split could stop 42 s short here).
+L3 = {"a": GreenLimits(10, 40), "b": GreenLimits(10, 30), "c": GreenLimits(10, 20)}
+D3 = {"a": ApproachDemand(0.0, 0.0), "b": ApproachDemand(0.1, 0.0),
+      "c": ApproachDemand(60.0, 0.0)}
+rec = advise(D3, L3, 82)
+assert total(rec) == 82 and rec.green == {"a": 32.0, "b": 30.0, "c": 20.0}, rec.green
+L4 = {a: GreenLimits(10, 40 if a in "ab" else 20) for a in "abcd"}
+D4 = {a: ApproachDemand(1.0 if a in "ab" else 100.0, 0.0) for a in "abcd"}
+rec = advise(D4, L4, 100)
+assert total(rec) == 100 and rec.green == {"a": 30.0, "b": 30.0, "c": 20.0, "d": 20.0}, rec.green
+print("ok: split fills the cycle with three or four approaches", rec.green)
+
+# Downstream hold: the neighbour queue that e's green feeds is near its storage.
+# n may take up to 80 s here, so all of e's spare green has somewhere to go.
+LH = {"n": GreenLimits(10, 80), "e": GreenLimits(10, 60)}
+base = advise(D, LH, 90)
+rec = advise(D, LH, 90, downstream_fill={"e": 0.9}, neighbours_at=T0, now=T0 + 1)
+assert rec.held == ["e"] and rec.source == "coordinated", rec
+assert rec.green == {"n": 80.0, "e": 10.0} and total(rec) == 90, rec.green
+assert "holding e (90% of storage)" in rec.reason, rec.reason
+# below the threshold, or with no fill for the approach: the plain split
+for fill in ({"e": 0.79}, {}, {"n": 0.0}):
+    r = advise(D, LH, 90, downstream_fill=fill, neighbours_at=T0, now=T0)
+    assert r.green == base.green and not r.held, (fill, r.green)
+print("ok: full downstream queue holds e to min green", rec.green, rec.reason)
+
+# stale: the same fill, 10 s old, changes nothing and the advice is local
+rec = advise(D, LH, 90, downstream_fill={"e": 0.95}, neighbours_at=T0, now=T0 + 10)
+assert rec.source == "local" and rec.green == base.green and not rec.held, rec
+print("ok: stale downstream data ignored ->", rec.reason)
+
+# A hold beats our own spillback override on the same approach.
+Dq = {"n": D["n"], "e": ApproachDemand(10.0, 6.0, queue_m=70.0)}
+assert advise(Dq, LH, 90, spillback_m={"e": 80}).override == ["e"]
+rec = advise(Dq, LH, 90, spillback_m={"e": 80}, downstream_fill={"e": 1.0},
+             neighbours_at=T0, now=T0)
+assert rec.held == ["e"] and rec.override == [] and rec.green["e"] == 10.0, rec
+# If the others' max greens cannot use the time, held approaches take the rest.
+rec = advise(D, LIM, 90, downstream_fill={"e": 0.9}, neighbours_at=T0, now=T0)
+assert rec.green == {"n": 60.0, "e": 30.0} and total(rec) == 90, rec.green
+# Both held: nobody else can take the time, so they split it as usual.
+rec = advise(D, LH, 90, downstream_fill={"e": 0.9, "n": 0.9}, neighbours_at=T0, now=T0)
+assert rec.green == {"n": 45.0, "e": 45.0} and total(rec) == 90, rec.green
+print("ok: hold beats override, and the greens still fill the cycle")
+
+# Neighbours' delay `d` is not an input: changing it changes nothing.
+from aicam.neighbours import Downstream, downstream_fill
+DS = [Downstream("e", "INT-05", "e", 120.0)]
+out = []
+for d in (0.0, 5000.0):
+    s = NeighbourState(clock=lambda: T0 + 1)
+    s.ingest(encode(build_message("INT-05", T0, 1, {"e": {"q": 9, "r": 4.0, "c": 20.0,
+                                                          "d": d, "m": 108.0}})))
+    out.append(advise(D, LH, 90, downstream_fill=downstream_fill(s, DS),
+                      neighbours_at=T0 + 1, now=T0 + 1).green)
+assert out[0] == out[1] == {"n": 80.0, "e": 10.0}, out
+rejects("unknown approaches", D, LIM, 90, downstream_fill={"s": 0.5})
+rejects("downstream_fill", D, LIM, 90, downstream_fill={"e": -1.0})
+rejects("both", D, LIM, 90, downstream_fill={"e": 0.5}, now=T0)
+print("ok: neighbour delay has no effect; bad downstream input raises")
