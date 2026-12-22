@@ -5,7 +5,7 @@ Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a
 ## What works
 - Detection (Hailo, stock YOLOv8s), tracking, video-file input, lane zones, and demand measurement (queue, arrival rate, turning split) are built.
 - Speeds are in m/s when the zone config has a `"homography"` block (four pixel points and their positions in metres): the tracker converts, and `DemandMonitor` counts a vehicle as queued below 1 m/s. Without the block it falls back to px/s and the old 15 px/s threshold. `extra["speed_unit"]` says which.
-- MQTT state publisher built (`aicam/mqtt.py`, schema in `docs/mqtt-schema.md`), checked with a fake client only; never run against a broker or paho. Not built: signing, CBOR, subscriber side, signal advisory.
+- MQTT state publisher built (`aicam/mqtt.py`, schema in `docs/mqtt-schema.md`), checked with a fake client only; never run against a broker or paho. Subscriber side built too (`aicam/neighbours.py`), same fake-client testing, not wired into `main.py`. Not built: signing, CBOR, signal advisory.
 - Everything is validated only on synthetic input, not real traffic footage.
 - `index.html` is the pitch site and adaptive-vs-fixed simulation.
 
@@ -14,6 +14,7 @@ Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a
 - `tests/check_zones.py`: passed (all 12 checks).
 - `tests/check_video.py`: now passes on the Mac (2026-12-22), see "Mac venv" below.
 - All five `tests/check_*.py` pass with `.venv/bin/python` (2026-12-22, after metric speeds).
+- All eight `tests/check_*.py` pass with `.venv/bin/python` (2026-12-22, after the MQTT subscriber).
 - All six `tests/check_*.py` pass with `.venv/bin/python` (2026-12-22, after the motion detector), including `check_motion_detector.py`, which runs `main.py --detector motion` end to end.
 
 ## How to run
@@ -31,6 +32,7 @@ On the Pi, with `.venv/bin/python`: `main.py` (preview), `main.py --headless`, `
 - Option, not built: a real CPU YOLO on the Mac. The cheapest route is OpenCV's own DNN module loading a YOLOv8s ONNX export (~45 MB, no new pip package), behind the same `Detector` interface; `ultralytics` or Core ML would work too but pull in large dependencies. Worth it once there is real footage, because the motion detector can't give class counts or separate a dense queue. Not done here: it needs a model download.
 - Build the homography (pixels to metres) from a still image with four reference points. It is pure geometry and needs no Pi.
 - DONE (2026-12-22): MQTT schema and publisher with fake-client tests (`tests/check_mqtt.py`). Still open: run against a real broker, signing, and a stub for the signal advisory.
+- DONE (2026-12-22): MQTT subscriber, `aicam/neighbours.py` + `tests/check_mqtt_subscriber.py`. `parse_message` (never raises, same sanity bounds), `NeighbourState` (newest by seq or t, 3 s stale timeout, fault/offline unavailable), `expected_arrivals` (sum of share x neighbour arrival rate over configured links; approaches with no fresh link left out), `MqttSubscriber` (injected client). The 3 s timeout is our choice. Not wired into `main.py`: nothing consumes it until the Phase 3 advisory; the link config format in site JSON is still to decide.
 - Run real traffic footage through the pipeline to check the perception. This is the biggest open gap.
 - A webcam can stand in for the camera, but this session did not use it.
 

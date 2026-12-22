@@ -1,7 +1,8 @@
 # MQTT state message (schema version 1)
 
-Implements the thin waist from ARCHITECTURE.md section 5. Code: `aicam/mqtt.py`,
-checks: `tests/check_mqtt.py`.
+Implements the thin waist from ARCHITECTURE.md section 5. Code: `aicam/mqtt.py`
+(publisher) and `aicam/neighbours.py` (subscriber); checks: `tests/check_mqtt.py`
+and `tests/check_mqtt_subscriber.py`.
 
 ## Topics
 
@@ -47,10 +48,45 @@ fall back to local-adaptive instead of trusting it. Defaults, in `Bounds`:
 queue <= 80 per approach, rate <= 60 per minute per approach, clearance <= 300 s.
 These are our choices; change them in config for a given junction.
 
+## Receiving side
+
+`aicam/neighbours.py`. Every rule below ends in "no neighbour input", which is
+the local-adaptive fallback in ARCHITECTURE.md 8.
+
+- `parse_message` checks version, node, health, types and the same `Bounds` as
+  the publisher. Anything malformed returns `None`; it never raises.
+- The topic must match the payload's `node` and kind (state or health), or the
+  message is dropped as spoofed or misrouted.
+- `NeighbourState` keeps the latest message per node. A message replaces the
+  held one if its `seq` is higher or its `t` is later (a lower `seq` with a later
+  `t` is a reboot). Older or equal on both counts is a duplicate or arrived out
+  of order, and is ignored.
+- Stale after 3 s by default, measured as our clock minus the message's `t`.
+  The architecture gives no number; at 1 msg/s, 3 s tolerates two lost messages
+  in a row. A `t` more than 2 s in our future is a clock fault and is dropped.
+- `fault` makes a node unavailable until its next `ok` state. `offline` on the
+  health topic drops its state and ignores further state until health says `ok`.
+
+### Expected arrivals
+
+Site config lists links: neighbour node, neighbour approach, our approach, and
+`share`, the fraction of that approach's traffic that reaches ours (the
+neighbour's turning split toward us, measured or estimated by the engineer).
+
+```
+expected arrivals/min on our approach A = sum over links into A of share x r
+```
+
+An approach with no fresh link is left out of the result, so "no information"
+is distinguishable from "nothing coming" (0.0). An approach with some fresh
+links counts only those, which underestimates and so leans toward local control.
+It uses `r` only; queue and platoon timing need the Phase 3 advisory.
+
 ## Follow-ups
 
 - Signed messages (ARCHITECTURE.md 8). Not done: needs a key-management decision.
 - CBOR on the wire.
-- Subscriber side: stale-state timeout of neighbours.
+- Subscriber wired into `main.py`: waits for the Phase 3 advisory, the only consumer.
+- Link config (`share` per neighbour approach) in the site JSON.
 - Tested only with a fake client. Mosquitto is not installed here and `paho-mqtt`
   is not a dependency yet.
