@@ -3,8 +3,6 @@
 from pathlib import Path
 from typing import Any
 
-from picamera2.devices import Hailo
-
 from aicam.detection import Detection
 from aicam.detectors.base import Detector
 
@@ -32,6 +30,17 @@ class HailoDetector(Detector):
         labels_path: str | None = DEFAULT_LABELS,
         threshold: float = 0.5,
     ):
+        # Imported here, not at module level, so that main.py can read this
+        # module's defaults and offer --detector motion on a machine with no
+        # picamera2 (a Mac) without the import failing first.
+        try:
+            from picamera2.devices import Hailo
+        except ImportError as exc:
+            raise RuntimeError(
+                "The Hailo detector needs picamera2 (Raspberry Pi only). "
+                "Off the Pi, use --detector motion."
+            ) from exc
+
         if not Path(model_path).exists():
             raise FileNotFoundError(
                 f"No .hef model at {model_path}. Install the stock models with "

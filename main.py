@@ -7,6 +7,7 @@ Usage:
     python3 main.py --video clip.mp4          # run against a file instead
     python3 main.py --video clip.mp4 --save out.mp4 --headless
     python3 main.py --model path/to.hef -c 0.6
+    python3 main.py --video clip.mp4 --detector motion   # off the Pi, no Hailo
 """
 
 import argparse
@@ -18,11 +19,9 @@ from pathlib import Path
 
 import cv2
 
-from aicam.detectors.hailo_detector import (
-    DEFAULT_LABELS,
-    DEFAULT_MODEL,
-    HailoDetector,
-)
+# Only the defaults: the detector classes are imported in make_detector, so
+# that picking one never imports another's hardware library.
+from aicam.detectors.hailo_detector import DEFAULT_LABELS, DEFAULT_MODEL
 from aicam.demand import DemandMonitor
 from aicam.draw import draw_detections, draw_zones
 from aicam.homography import Homography
@@ -36,6 +35,10 @@ WINDOW_NAME = "AI Camera"
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--detector", choices=("hailo", "motion"), default="hailo",
+                        help="hailo: the NPU (Pi only). motion: OpenCV background "
+                             "subtraction, labels every moving blob 'car'; a CPU "
+                             "stand-in for running the pipeline off the Pi")
     parser.add_argument("--model", default=DEFAULT_MODEL, help="path to a .hef network")
     parser.add_argument("--labels", default=DEFAULT_LABELS, help="path to a labels file")
     parser.add_argument("-c", "--confidence", type=float, default=0.5,
@@ -70,6 +73,22 @@ def open_writer(path: str, size: tuple[int, int], fps: float):
     return writer
 
 
+def make_detector(args):
+    """The detector --detector names, imported only when chosen."""
+    if args.detector == "motion":
+        from aicam.detectors.motion_detector import MotionDetector
+        # --model, --labels and -c are Hailo settings; motion has no classes or
+        # confidence to filter on.
+        return MotionDetector()
+
+    from aicam.detectors.hailo_detector import HailoDetector
+    return HailoDetector(
+        model_path=args.model,
+        labels_path=args.labels,
+        threshold=args.confidence,
+    )
+
+
 def build_pipeline(args, detector, processors):
     """Camera or video file, depending on --video."""
     explicit_size = (args.width, args.height) if args.width and args.height else None
@@ -99,11 +118,7 @@ def build_pipeline(args, detector, processors):
 def main():
     args = parse_args()
 
-    detector = HailoDetector(
-        model_path=args.model,
-        labels_path=args.labels,
-        threshold=args.confidence,
-    )
+    detector = make_detector(args)
 
     tracker = None if args.no_track else Tracker()
     processors = [] if tracker is None else [tracker]
