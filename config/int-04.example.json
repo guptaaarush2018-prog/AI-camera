@@ -23,6 +23,11 @@
       {"from_node": "INT-05", "from_approach": "w", "to_approach": "e", "share": 0.8}
     ]
   },
+  "spillback": {
+    "_comment": "Example only. Per approach: the stop line as two pixel points (same still as the zones), and limit_m, the queue storage in metres before it blocks the upstream junction or a side road. Needs the homography; without this section the advisory never overrides on queue length.",
+    "e": {"stop_line": [[640, 690], [1280, 690]], "limit_m": 80},
+    "n": {"stop_line": [[60, 690], [560, 690]], "limit_m": 45}
+  },
   "zones": [
     {
       "name": "eb-left",

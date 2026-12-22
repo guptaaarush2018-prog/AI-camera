@@ -22,7 +22,7 @@ import cv2
 # Only the defaults: the detector classes are imported in make_detector, so
 # that picking one never imports another's hardware library.
 from aicam.detectors.hailo_detector import DEFAULT_LABELS, DEFAULT_MODEL
-from aicam.demand import DemandMonitor
+from aicam.demand import DemandMonitor, load_spillback
 from aicam.draw import draw_detections, draw_zones
 from aicam.homography import Homography
 from aicam.pipeline import CameraPipeline
@@ -135,12 +135,22 @@ def main():
         # The same config may carry the four calibration points; with them,
         # speeds become m/s and the "stopped" test uses a metric threshold.
         cfg = json.loads(Path(args.zones).read_text())
-        if tracker is not None and "homography" in cfg:
+        zone_map_frame = tuple(cfg.get("frame_size", (1280, 720)))
+        homography = None
+        if "homography" in cfg:
             frame_size = tuple(cfg.get("frame_size", (1280, 720)))
-            tracker.homography = Homography.from_config(cfg).scaled(
+            homography = Homography.from_config(cfg).scaled(
                 frame_size, pipeline.display_size)
-            print("homography loaded: speeds in m/s", file=sys.stderr)
-        monitor = DemandMonitor(zone_map)
+            if tracker is not None:
+                tracker.homography = homography
+                print("homography loaded: speeds in m/s", file=sys.stderr)
+        # Stop lines are clicked on the same still as the zones, so they scale
+        # the same way. Queue length in metres needs the homography too.
+        fx = pipeline.display_size[0] / zone_map_frame[0]
+        fy = pipeline.display_size[1] / zone_map_frame[1]
+        stop_lines = {a: tuple((x * fx, y * fy) for x, y in sb.stop_line)
+                      for a, sb in load_spillback(cfg).items()}
+        monitor = DemandMonitor(zone_map, homography=homography, stop_lines=stop_lines)
         # Appended, so it runs after the tracker — it needs IDs to tell an
         # arrival from a vehicle it already counted, and speed to spot a queue.
         pipeline.processors.append(monitor)

@@ -6,11 +6,16 @@ processor *after* the Tracker — it needs stable IDs to tell an arrival from a
 vehicle it has already counted, and speed to tell a queue from moving traffic.
 """
 
+import math
 from collections import deque
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 
 from aicam.detection import Detection, Frame
-from aicam.zones import Zone, ZoneMap
+from aicam.zones import Point, Zone, ZoneMap
+
+if TYPE_CHECKING:
+    from aicam.homography import Homography
 
 # See ARCHITECTURE.md 6.3. A saturated lane discharges roughly 1800 vehicles
 # per hour of green — one every two seconds — after about two seconds of
@@ -49,6 +54,7 @@ class ZoneDemand:
     total: int = 0              # unique vehicles since startup
     arrivals: deque = field(default_factory=deque)   # timestamps, recent only
     delay: float = 0.0          # vehicle-seconds waited by the current queue
+    queued_at: list = field(default_factory=list)    # ground points of the queue
 
     def rate_per_min(self, elapsed: float) -> float:
         """Arrivals per minute, given how long we have actually been watching."""
@@ -77,11 +83,19 @@ class DemandMonitor:
         stopped_below: dict[str, float] | None = None,
         window: float = RATE_WINDOW_S,
         delay_grace: float = DELAY_GRACE_S,
+        homography: "Homography | None" = None,
+        stop_lines: dict[str, tuple[Point, Point]] | None = None,
     ):
         """`stopped_below` overrides the per-unit thresholds above, e.g.
         `{"m/s": 0.5}`. The unit comes from each detection, so a monitor can
-        never compare metres with a pixel threshold by mistake."""
+        never compare metres with a pixel threshold by mistake.
+
+        `homography` (scaled to display pixels) and `stop_lines` (approach ->
+        two display-pixel points on its stop line) together give `queue_m`.
+        Without both, queue length in metres is simply not reported."""
         self.zones = zones
+        self.homography = homography
+        self.stop_lines = dict(stop_lines or {})
         self.stopped_below = {**STOPPED_BELOW, **(stopped_below or {})}
         self.window = window
         self.delay_grace = delay_grace
@@ -118,6 +132,7 @@ class DemandMonitor:
             d.present = d.queue = 0
             d.queue_pcu = 0.0
             d.delay = 0.0
+            d.queued_at = []
             while d.arrivals and timestamp - d.arrivals[0] > self.window:
                 d.arrivals.popleft()
 
@@ -153,6 +168,7 @@ class DemandMonitor:
             if det.extra.get("speed", 0.0) < self.stopped_below[unit]:
                 d.queue += 1
                 d.queue_pcu += self.zones.pcu_for(det.label)
+                d.queued_at.append(det.ground)
                 if track_id is not None:
                     # Without an ID there is no telling this frame's stopped
                     # car from the last one's, so it cannot accumulate a wait.
@@ -203,6 +219,26 @@ class DemandMonitor:
         """
         return sum(d.delay for d in self.by_approach(approach))
 
+    def queue_m(self, approach: str) -> float | None:
+        """How far back the queue reaches, in metres from the stop line.
+
+        The ground-plane distance from the approach's stop line to the farthest
+        stopped vehicle in its lanes. This is the spillback measure of
+        ARCHITECTURE.md 6.3, not a demand score: gaps between cars count here
+        because they take up road all the same. It measures to the vehicle's
+        ground point, so it can fall short by up to a vehicle length; the
+        advisory's override fraction allows for that. None without a
+        homography or a stop line for this approach, because a pixel length
+        means nothing against a distance in metres; 0.0 with nobody queued.
+        """
+        line = self.stop_lines.get(approach)
+        if self.homography is None or line is None:
+            return None
+        a, b = (self.homography.to_ground(p) for p in line)
+        return max((_to_segment(self.homography.to_ground(p), a, b)
+                    for d in self.by_approach(approach) for p in d.queued_at),
+                   default=0.0)
+
     def turning_split(self, approach: str) -> dict[str, float]:
         """Observed share of each movement, learned from what vehicles did.
 
@@ -234,3 +270,63 @@ class DemandMonitor:
             },
             "health": "ok",
         }
+
+
+def _to_segment(p: Point, a: Point, b: Point) -> float:
+    """Distance from point p to segment ab, in whatever units they share."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    seg = dx * dx + dy * dy
+    t = 0.0 if seg == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / seg))
+    return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
+
+
+@dataclass(frozen=True)
+class Spillback:
+    """Where an approach's queue is measured from, and how far it may reach.
+
+    `stop_line` is two points in the config's `frame_size` pixels, clicked on
+    the same still as the zones. `limit_m` is the storage the queue has before
+    it blocks something: usually the distance back to the upstream junction,
+    or to a side road or bus stop that would block first. A site fact the
+    engineer measures, so it lives in config.
+    """
+
+    stop_line: tuple[Point, Point]
+    limit_m: float
+
+
+def load_spillback(cfg: dict[str, Any]) -> dict[str, Spillback]:
+    """Per-approach spillback settings from a site config's `spillback` section.
+
+    No section means no queue-length override anywhere. Anything malformed
+    raises ValueError rather than being skipped: a dropped entry would read as
+    "this queue can never block the upstream junction".
+    """
+    sec = cfg.get("spillback")
+    if sec is None:
+        return {}
+    if not isinstance(sec, dict):
+        raise ValueError("spillback: must be an object")
+    ours = {z["approach"] for z in cfg.get("zones", [])}
+    out: dict[str, Spillback] = {}
+    for a, d in sec.items():
+        if a.startswith("_"):
+            continue                        # _comment
+        where = f"spillback.{a}"
+        if a not in ours:
+            raise ValueError(f"{where}: no zone has approach {a!r}")
+        if not isinstance(d, dict):
+            raise ValueError(f"{where}: must be an object")
+        line = d.get("stop_line")
+        try:
+            pts = tuple((float(x), float(y)) for x, y in line)
+        except (TypeError, ValueError):
+            raise ValueError(f"{where}.stop_line: must be two [x, y] points")
+        if len(pts) != 2 or pts[0] == pts[1] or not all(map(math.isfinite, sum(pts, ()))):
+            raise ValueError(f"{where}.stop_line: must be two distinct [x, y] points")
+        lim = d.get("limit_m")
+        if isinstance(lim, bool) or not isinstance(lim, (int, float)) \
+                or not math.isfinite(lim) or lim <= 0:
+            raise ValueError(f"{where}.limit_m: must be a number over 0, got {lim!r}")
+        out[a] = Spillback((pts[0], pts[1]), float(lim))
+    return out

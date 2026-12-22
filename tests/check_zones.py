@@ -240,4 +240,43 @@ for i in range(60):
 assert mon7.queue("e") == 1 and mon7.delay("e") == 0.0
 print("15. no tracker: queued 1, delay 0  OK")
 
+# 16. Queue length in metres: stop line to the farthest stopped vehicle.
+from aicam.demand import load_spillback
+from aicam.homography import Homography
+
+# 10 px = 1 m, y up the road away from the camera.
+H = Homography.from_points([(0, 0), (1000, 0), (1000, 1000), (0, 1000)],
+                           [(0, 100), (100, 100), (100, 0), (0, 0)])
+assert DemandMonitor(ZONES).queue_m("e") is None              # no homography
+assert DemandMonitor(ZONES, homography=H).queue_m("e") is None  # no stop line
+mon8 = DemandMonitor(ZONES, homography=H, stop_lines={"e": ((100, 700), (400, 700))})
+mon8.update([], 0.0)
+assert mon8.queue_m("e") == 0.0
+mon8.update([det("car", 150, 650), det("car", 250, 400), det("car", 350, 600)], 0.1)
+assert abs(mon8.queue_m("e") - 30.0) < 1e-6, mon8.queue_m("e")
+print(f"16. queue reaches {mon8.queue_m('e'):.1f} m back from the stop line  OK")
+
+# 17. Spillback config: optional, and strict when present.
+cfg = {"zones": [{"approach": "e"}],
+       "spillback": {"_comment": "x", "e": {"stop_line": [[100, 700], [400, 700]], "limit_m": 60}}}
+sb = load_spillback(cfg)
+assert sb["e"].limit_m == 60.0 and sb["e"].stop_line == ((100.0, 700.0), (400.0, 700.0)), sb
+assert load_spillback({"zones": []}) == {}
+for bad, word in [({"s": {"stop_line": [[0, 0], [1, 0]], "limit_m": 5}}, "no zone"),
+                  ({"e": {"stop_line": [[0, 0]], "limit_m": 5}}, "stop_line"),
+                  ({"e": {"stop_line": [[0, 0], [0, 0]], "limit_m": 5}}, "distinct"),
+                  ({"e": {"stop_line": "x", "limit_m": 5}}, "stop_line"),
+                  ({"e": {"stop_line": [[0, 0], [1, 0]], "limit_m": 0}}, "limit_m"),
+                  ({"e": {"stop_line": [[0, 0], [1, 0]]}}, "limit_m"),
+                  ([], "object")]:
+    try:
+        load_spillback({"zones": [{"approach": "e"}], "spillback": bad})
+    except ValueError as e:
+        assert word in str(e), (word, e)
+    else:
+        raise AssertionError(f"accepted bad spillback ({word})")
+ex = json.loads((Path(__file__).resolve().parent.parent / "config/int-04.example.json").read_text())
+assert set(load_spillback(ex)) == {"e", "n"}
+print("17. spillback config: loads, example parses, bad input raises  OK")
+
 print("\nAll zone and demand checks passed.")
