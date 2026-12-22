@@ -291,3 +291,35 @@ rejects("unknown approaches", D, LIM, 90, downstream_fill={"s": 0.5})
 rejects("downstream_fill", D, LIM, 90, downstream_fill={"e": -1.0})
 rejects("both", D, LIM, 90, downstream_fill={"e": 0.5}, now=T0)
 print("ok: neighbour delay has no effect; bad downstream input raises")
+
+# Min and max both binding on different approaches (backlog item 17).
+import itertools, random
+def fits(g, lim, cyc):
+    assert all(lim[a].min_green - 1e-6 <= g[a] <= lim[a].max_green + 1e-6 for a in g), g
+    assert abs(sum(g.values()) - cyc) < 0.051, (g, cyc)
+
+L3 = {"a": GreenLimits(10, 20), "b": GreenLimits(10, 60), "c": GreenLimits(10, 60)}
+# a has huge need (pinned at max 20), c tiny (pinned at min 10), b takes the rest
+d3 = {"a": ApproachDemand(60.0, 40.0), "b": ApproachDemand(20.0, 6.0), "c": ApproachDemand(1.0, 0.5)}
+rec = advise(d3, L3, 90)
+assert rec.green["a"] == 20.0 and rec.green["c"] >= 10.0, rec.green
+fits(rec.green, L3, 90)
+L4 = {"a": GreenLimits(10, 20), "b": GreenLimits(10, 25), "c": GreenLimits(10, 60), "d": GreenLimits(10, 60)}
+d4 = {"a": ApproachDemand(60.0, 40.0), "b": ApproachDemand(50.0, 30.0),
+      "c": ApproachDemand(8.0, 3.0), "d": ApproachDemand(1.0, 0.5)}
+rec = advise(d4, L4, 100, intergreen_s=12)
+assert rec.green["a"] == 20.0 and rec.green["b"] == 25.0, rec.green
+fits(rec.green, L4, 88)
+# Sweep: random limits and demand, every feasible case must stay in bounds and fill the cycle
+rng = random.Random(17)
+for _ in range(2000):
+    n = rng.choice([3, 4])
+    names = "abcd"[:n]
+    lim = {}
+    for a in names:
+        lo = rng.choice([5, 10, 15]); lim[a] = GreenLimits(lo, lo + rng.choice([0, 5, 15, 40]))
+    cyc = rng.uniform(sum(l.min_green for l in lim.values()), sum(l.max_green for l in lim.values()))
+    dem = {a: ApproachDemand(rng.choice([0.0, 1.0, 10.0, 80.0]), rng.choice([0.0, 0.5, 6.0, 40.0]))
+           for a in names}
+    fits(advise(dem, lim, cyc).green, lim, cyc)
+print("ok: min and max both binding: in bounds and filling the cycle (3 and 4 approaches, 2000 random cases)")

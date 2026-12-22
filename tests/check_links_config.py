@@ -104,6 +104,19 @@ rejects_ds(lambda c: S(c).append(dict(S(c)[0])), "duplicate")
 rejects_ds(lambda c: c["neighbours"].update(downstream={}), "list")
 print("ok: downstream entries load and bad ones raise")
 
+# links vs downstream: the example's two-way INT-05 (w in, e out) is legal; the
+# same neighbour approach as both source and destination is not
+import copy
+c = copy.deepcopy(cfg)
+c["neighbours"]["downstream"].append({"from_approach": "n", "to_node": "INT-03", "to_approach": "w", "limit_m": 60})
+assert len(load_downstream(c)) == 2  # INT-03 is a link source for e only: legal
+rejects_ds(lambda c: S(c)[0].update(to_approach="w"), "also a source")  # INT-05/w
+rejects_ds(lambda c: S(c).append({"from_approach": "n", "to_node": "INT-03",
+                                  "to_approach": "e", "limit_m": 60}), "also a source")
+rejects_ds(lambda c: S(c).append({"from_approach": "n", "to_node": "INT-05",
+                                  "to_approach": "w", "limit_m": 60}), "downstream[1]")
+print("ok: links and downstream may share a node or our approach, not a neighbour approach")
+
 # fill = their m / our limit, the fuller exit wins, null m and stale data say nothing
 two = ds + [Downstream("e", "INT-03", "w", 50.0)]
 st = NeighbourState(clock=lambda: T0 + 1)

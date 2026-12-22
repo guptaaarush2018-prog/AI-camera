@@ -258,6 +258,10 @@ def load_downstream(cfg: dict[str, Any]) -> list[Downstream]:
 
     Malformed entries raise, for the same reason as `load_links`: a dropped
     entry looks like "the road ahead is clear".
+
+    Also checked against `links` (see `check_directions`): the one overlap that
+    is a mistake raises here. Sharing a node, or one of our approaches, with a
+    link is normal on a two-way road and is allowed.
     """
     sec = cfg.get("neighbours")
     if sec is None:
@@ -291,7 +295,28 @@ def load_downstream(cfg: dict[str, Any]) -> list[Downstream]:
             raise ValueError(f"{where}: duplicate entry {key}")
         seen.add(key)
         out.append(Downstream(*key, float(lim)))
+    check_directions(load_links(cfg), out)
     return out
+
+
+def check_directions(links: list[Link], downstream: list[Downstream]) -> None:
+    """Reject a neighbour approach that is both a source and a destination.
+
+    A neighbour's approach is an inbound road at their junction. `links` name
+    approaches whose traffic leaves them for us; `downstream` names approaches
+    our traffic joins. One approach cannot do both, so the same (node, approach)
+    on both sides is a contradiction, usually an approach named from the wrong
+    end. Allowed, because a two-way road needs them: the same neighbour node in
+    both lists with different approaches, and one of our approaches fed by a
+    link and also feeding a downstream entry.
+    """
+    src = {(ln.from_node, ln.from_approach) for ln in links}
+    for i, ds in enumerate(downstream):
+        if (ds.to_node, ds.to_approach) in src:
+            raise ValueError(
+                f"neighbours.downstream[{i}]: {ds.to_node}/{ds.to_approach} is also a "
+                f"source in neighbours.links; one approach cannot both send traffic to "
+                f"us and receive ours")
 
 
 def downstream_fill(state: NeighbourState, downstream: list[Downstream]) -> dict[str, float]:
