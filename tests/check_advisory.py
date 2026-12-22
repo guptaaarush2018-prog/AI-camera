@@ -68,6 +68,68 @@ assert total(rec) == 97.3, rec.green
 print("ok: clamps hold, totals exact", rec.green)
 
 
+# accumulated delay weights the split
+# zero delay, given or not, is the unweighted split, to the tenth of a second
+for dd, lims, cyc in ((D, LIM, 90), (d, lim, 100)):
+    zero = {a: ApproachDemand(x.clearance_s, x.rate_per_min, 0.0) for a, x in dd.items()}
+    r0, r1 = advise(dd, lims, cyc), advise(zero, lims, cyc)
+    assert r0.green == r1.green and r0.reason == r1.reason, (r0, r1)
+    assert set(r1.weight.values()) == {1.0}, r1.weight
+assert advise(D, LIM, 90).green == {"n": 45.0, "e": 45.0}
+# equal need, n has waited longer -> n gets more, total exact
+rec = advise({"n": ApproachDemand(10.0, 6.0, delay_s=120.0), "e": D["e"]}, LIM, 90)
+assert rec.green["n"] > rec.green["e"] and total(rec) == 90, rec.green
+assert rec.weight == {"n": 3.0, "e": 1.0} and "most on n" in rec.reason, rec
+# equal delay on both cancels out
+rec = advise({a: ApproachDemand(10.0, 6.0, 90.0) for a in "ne"}, LIM, 90)
+assert rec.green == {"n": 45.0, "e": 45.0}, rec.green
+# the 6.3 example: minor road, 2 cars waiting 90 s each, beats a main road of
+# 10 cars that just arrived
+minor = ApproachDemand(2 + 2 * 2.0, 0.0, delay_s=180.0)
+main = ApproachDemand(2 + 10 * 2.0, 0.0, delay_s=0.0)
+rec = advise({"n": minor, "e": main}, {a: GreenLimits(5, 80) for a in "ne"}, 60)
+unweighted = advise({"n": ApproachDemand(6.0, 0.0), "e": main},
+                    {a: GreenLimits(5, 80) for a in "ne"}, 60)
+assert unweighted.green["n"] < unweighted.green["e"], unweighted.green
+assert rec.green["n"] > rec.green["e"], rec.green
+# huge delay still leaves the others their minimums (n 15, e 20) ...
+rec = advise({**d, "w": ApproachDemand(5, 3, delay_s=1e6)}, lim, 100)
+assert rec.green == {"n": 15.0, "e": 20.0, "w": 65.0} and total(rec) == 100, rec.green
+assert all(lim[a].min_green <= g <= lim[a].max_green for a, g in rec.green.items())
+# ... and never passes max green (w capped at 40 here)
+lim40 = {**lim, "w": GreenLimits(10, 40)}
+rec = advise({**d, "w": ApproachDemand(5, 3, delay_s=1e6)}, lim40, 100)
+assert rec.green["w"] == 40.0 and total(rec) == 100, rec.green
+assert all(lim[a].min_green <= g <= lim[a].max_green for a, g in rec.green.items())
+# delay with a coordinated platoon: both apply, the reason says both
+rec = advise({"n": D["n"], "e": ApproachDemand(10.0, 6.0, 300.0)}, LIM, 90,
+             neighbour_arrivals={"n": 30.0}, neighbours_at=T0, now=T0)
+assert rec.source == "coordinated" and "raised n" in rec.reason and "most on e" in rec.reason
+print("ok: delay weighting", rec.green, rec.reason)
+
+
+# demand_from_monitor reads delay from a real DemandMonitor
+from aicam.advisory import demand_from_monitor
+from aicam.demand import DemandMonitor
+from aicam.detection import Detection
+from aicam.tracking import Tracker
+from aicam.zones import Zone, ZoneMap
+
+zm = ZoneMap([Zone("n1", "n", "through", ((0, 0), (100, 0), (100, 700), (0, 700))),
+              Zone("e1", "e", "through", ((200, 0), (300, 0), (300, 700), (200, 700)))],
+             (1280, 720))
+mon, tk = DemandMonitor(zm), Tracker()
+for i in range(300):                         # 10 s: one car waits on n, e is empty
+    dets = [Detection("car", 0.9, 30, 370, 70, 400)]
+    tk.update(dets, i / 30)
+    mon.update(dets, i / 30)
+dm = demand_from_monitor(mon, ["n", "e"])
+assert abs(dm["n"].delay_s - 9.9) < 0.2 and dm["e"].delay_s == 0.0, dm
+rec = advise(dm, LIM, 90)
+assert rec.green["n"] > rec.green["e"] and rec.weight["n"] > 1, rec
+print("ok: delay from DemandMonitor", {a: round(x.delay_s, 1) for a, x in dm.items()}, rec.green)
+
+
 def rejects(word, *a, **kw):
     try:
         advise(*a, **kw)
@@ -87,6 +149,8 @@ rejects("minimum greens", D, LIM, 15)
 rejects("maximum greens", D, LIM, 200)
 rejects("clearance_s", {**D, "n": ApproachDemand(-1, 0)}, LIM, 90)
 rejects("rate_per_min", {**D, "n": ApproachDemand(0, True)}, LIM, 90)
+rejects("delay_s", {**D, "n": ApproachDemand(0, 0, -5.0)}, LIM, 90)
+rejects("delay_scale_s", D, LIM, 90, delay_scale_s=0)
 rejects("unknown approaches", D, LIM, 90, neighbour_arrivals={"s": 5.0})
 rejects("neighbour_arrivals", D, LIM, 90, neighbour_arrivals={"n": -2.0})
 rejects("neither", D, LIM, 90, neighbour_arrivals={"n": 5.0}, now=T0)

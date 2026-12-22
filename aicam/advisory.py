@@ -24,6 +24,14 @@ from aicam.demand import SATURATION_HEADWAY
 # the caller hands over arrivals it computed some time ago.
 NEIGHBOUR_TIMEOUT_S = 3.0
 
+# Accumulated delay that doubles an approach's claim on green, in
+# vehicle-seconds: one vehicle waiting a minute, or two waiting thirty seconds.
+# With it, the minor road from ARCHITECTURE.md 6.3 (two vehicles, ninety
+# seconds each: need 6 s, weight 4) outranks a main road whose ten vehicles
+# just arrived (need 22 s, weight about 1). Our choice, not a standard; an
+# engineer tuning for fairness against throughput should overrule it.
+DELAY_SCALE_S = 60.0
+
 
 @dataclass(frozen=True)
 class ApproachDemand:
@@ -31,11 +39,14 @@ class ApproachDemand:
 
     `clearance_s` is DemandMonitor.clearance_seconds(approach): green needed to
     clear the standing queue (ARCHITECTURE.md 6.3). `rate_per_min` is
-    DemandMonitor.rate(approach): vehicles arriving per minute.
+    DemandMonitor.rate(approach): vehicles arriving per minute. `delay_s` is
+    DemandMonitor.delay(approach): vehicle-seconds already waited; leave it
+    at zero to split on clearance and arrivals alone.
     """
 
     clearance_s: float
     rate_per_min: float
+    delay_s: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -57,11 +68,13 @@ class Recommendation:
     intergreen_s: float
     # Demand in green-seconds per approach, before splitting; for logs.
     need_s: dict[str, float] = field(default_factory=dict)
+    # The delay multiplier applied to each need; all 1.0 when nobody waits.
+    weight: dict[str, float] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {"green": self.green, "source": self.source, "reason": self.reason,
                 "cycle_s": self.cycle_s, "intergreen_s": self.intergreen_s,
-                "need_s": self.need_s}
+                "need_s": self.need_s, "weight": self.weight}
 
 
 def _num(v: Any, name: str, lo: float = 0.0) -> float:
@@ -81,6 +94,7 @@ def advise(
     now: float | None = None,
     timeout_s: float = NEIGHBOUR_TIMEOUT_S,
     headway_s: float = SATURATION_HEADWAY,
+    delay_scale_s: float = DELAY_SCALE_S,
 ) -> Recommendation:
     """Split `cycle_s - intergreen_s` seconds of green across the approaches.
 
@@ -96,6 +110,14 @@ def advise(
     `neighbours_at` is when those arrivals were computed; with `now`, it lets
     stale data be ignored. Give both or neither.
 
+    Accumulated delay (`ApproachDemand.delay_s`) then weights each need by
+    `1 + delay_s / delay_scale_s`. Need says how much green a queue would use;
+    delay says whose turn it is (ARCHITECTURE.md 6.3), and because it grows
+    while an approach is passed over, it shifts the share toward a starved
+    approach without a separate starvation rule. With no delay anywhere every
+    weight is 1 and the split is the unweighted one. The clamps still apply
+    after weighting, so delay can never push an approach past max green.
+
     Raises ValueError on bad input or an infeasible cycle (the minimums do not
     fit, or the maximums cannot fill it). Raising rather than guessing is the
     safe answer: the caller falls back to the controller's own plan.
@@ -109,6 +131,7 @@ def advise(
     intergreen_s = _num(intergreen_s, "intergreen_s")
     timeout_s = _num(timeout_s, "timeout_s", 1e-9)
     headway_s = _num(headway_s, "headway_s", 1e-9)
+    delay_scale_s = _num(delay_scale_s, "delay_scale_s", 1e-9)
     avail = cycle_s - intergreen_s
     if avail <= 0:
         raise ValueError(f"intergreen_s {intergreen_s} leaves no green in a {cycle_s} s cycle")
@@ -128,9 +151,11 @@ def advise(
                          f"under the {avail} s available")
 
     rates = {}
+    weight = {}
     for a, d in demand.items():
         _num(d.clearance_s, f"{a}.clearance_s")
         rates[a] = _num(d.rate_per_min, f"{a}.rate_per_min")
+        weight[a] = 1.0 + _num(d.delay_s, f"{a}.delay_s") / delay_scale_s
 
     source, reason = "local", "no neighbour links or no fresh neighbour data"
     if neighbour_arrivals:
@@ -157,11 +182,18 @@ def advise(
 
     need = {a: demand[a].clearance_s + rates[a] / 60.0 * cycle_s * headway_s
             for a in demand}
-    green = _split(need, lo, hi, avail)
+    # Multiplying leaves a zero need at zero. In practice that cannot hide a
+    # wait: DemandMonitor only counts delay for queued vehicles, and a queue
+    # always has clearance time.
+    green = _split({a: need[a] * weight[a] for a in need}, lo, hi, avail)
     if not any(need.values()):
         reason += "; no demand anywhere, split evenly"
+    elif any(w != 1.0 for w in weight.values()):
+        top = max(weight, key=lambda a: weight[a])
+        reason += f"; delay weighting, most on {top} (x{weight[top]:.2f})"
     return Recommendation(green, source, reason, cycle_s, intergreen_s,
-                          {a: round(v, 2) for a, v in need.items()})
+                          {a: round(v, 2) for a, v in need.items()},
+                          {a: round(w, 3) for a, w in weight.items()})
 
 
 def _split(need: dict[str, float], lo: dict[str, float], hi: dict[str, float],
@@ -207,5 +239,6 @@ def _split(need: dict[str, float], lo: dict[str, float], hi: dict[str, float],
 
 def demand_from_monitor(monitor: Any, approaches: list[str]) -> dict[str, ApproachDemand]:
     """Read ApproachDemand for each approach from a DemandMonitor."""
-    return {a: ApproachDemand(monitor.clearance_seconds(a), monitor.rate(a))
+    return {a: ApproachDemand(monitor.clearance_seconds(a), monitor.rate(a),
+                              monitor.delay(a))
             for a in approaches}

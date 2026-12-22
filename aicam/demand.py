@@ -30,6 +30,13 @@ STOPPED_BELOW = {"m/s": STOPPED_BELOW_M_S, "px/s": STOPPED_BELOW_PX_S}
 
 RATE_WINDOW_S = 60.0
 
+# How long a waiting vehicle may move, or go unseen, before its wait is over.
+# A tracker's speed on a parked box jitters, and a lorry can hide a car for a
+# few frames; without this, one noisy frame would wipe out ninety seconds of
+# waiting. Long enough to ride out that noise, short enough that a car which
+# really drove off on green stops counting within a second. Our choice.
+DELAY_GRACE_S = 1.0
+
 
 @dataclass
 class ZoneDemand:
@@ -41,6 +48,7 @@ class ZoneDemand:
     queue_pcu: float = 0.0      # the queue weighted by vehicle size
     total: int = 0              # unique vehicles since startup
     arrivals: deque = field(default_factory=deque)   # timestamps, recent only
+    delay: float = 0.0          # vehicle-seconds waited by the current queue
 
     def rate_per_min(self, elapsed: float) -> float:
         """Arrivals per minute, given how long we have actually been watching."""
@@ -68,6 +76,7 @@ class DemandMonitor:
         zones: ZoneMap,
         stopped_below: dict[str, float] | None = None,
         window: float = RATE_WINDOW_S,
+        delay_grace: float = DELAY_GRACE_S,
     ):
         """`stopped_below` overrides the per-unit thresholds above, e.g.
         `{"m/s": 0.5}`. The unit comes from each detection, so a monitor can
@@ -75,6 +84,7 @@ class DemandMonitor:
         self.zones = zones
         self.stopped_below = {**STOPPED_BELOW, **(stopped_below or {})}
         self.window = window
+        self.delay_grace = delay_grace
 
         self.demand = {z.name: ZoneDemand(z) for z in zones.zones}
         self.now = 0.0
@@ -85,6 +95,9 @@ class DemandMonitor:
         # (zone name, track id) pairs already counted, so a vehicle sitting in
         # a queue for ninety seconds is one arrival rather than 2700.
         self._counted: set[tuple[str, int]] = set()
+        # (zone name, track id) -> [stopped since, last seen stopped], for
+        # vehicles currently waiting. See `delay`.
+        self._waiting: dict[tuple[str, int], list[float]] = {}
 
     def __call__(self, frame: Frame) -> None:
         self.update(frame.detections, frame.timestamp)
@@ -104,6 +117,7 @@ class DemandMonitor:
         for d in self.demand.values():
             d.present = d.queue = 0
             d.queue_pcu = 0.0
+            d.delay = 0.0
             while d.arrivals and timestamp - d.arrivals[0] > self.window:
                 d.arrivals.popleft()
 
@@ -139,6 +153,19 @@ class DemandMonitor:
             if det.extra.get("speed", 0.0) < self.stopped_below[unit]:
                 d.queue += 1
                 d.queue_pcu += self.zones.pcu_for(det.label)
+                if track_id is not None:
+                    # Without an ID there is no telling this frame's stopped
+                    # car from the last one's, so it cannot accumulate a wait.
+                    w = self._waiting.setdefault((zone.name, track_id), [timestamp, timestamp])
+                    w[1] = timestamp
+
+        # A wait ends once the vehicle has moved or vanished for longer than
+        # the grace period; until then it keeps counting.
+        for key, (since, last) in list(self._waiting.items()):
+            if timestamp - last > self.delay_grace:
+                del self._waiting[key]
+            else:
+                self.demand[key[0]].delay += timestamp - since
 
     # ── Per-approach roll-ups ───────────────────────────────────────────
     def by_approach(self, approach: str) -> list[ZoneDemand]:
@@ -157,6 +184,24 @@ class DemandMonitor:
         lane is, not when the sum of them would be.
         """
         return max((d.clearance_seconds for d in self.by_approach(approach)), default=0.0)
+
+    def delay(self, approach: str) -> float:
+        """Accumulated delay on this approach, in vehicle-seconds (6.3).
+
+        The sum, over every vehicle waiting in the approach's lanes now, of
+        how long it has been stopped there. A vehicle starts waiting the first
+        frame it counts as queued, and stops when it moves off or vanishes for
+        longer than `delay_grace`: so when the approach gets green and its
+        queue discharges, its delay falls back to zero without the monitor
+        having to know the signal state. Summed across lanes, not the maximum
+        as for clearance: every waiting vehicle is delay, whichever lane.
+
+        It grows on its own while an approach is ignored, which is why it, not
+        a count, should decide who gets green. Unweighted by PCU: a lorry
+        driver waits as long as a car driver. Needs track IDs; without a
+        tracker it stays zero.
+        """
+        return sum(d.delay for d in self.by_approach(approach))
 
     def turning_split(self, approach: str) -> dict[str, float]:
         """Observed share of each movement, learned from what vehicles did.

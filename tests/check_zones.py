@@ -199,4 +199,45 @@ assert snap["queue"] == {"e": 4}, snap["queue"]
 assert json.loads(json.dumps(snap)) == snap, "payload is not JSON-serialisable"
 print(f"12. snapshot: {json.dumps(snap)}  OK")
 
+# 13. Accumulated delay: vehicle-seconds waited by the current queue (6.3).
+#     Car A stops in the left lane at t=0, car B in the through lane at t=10.
+mon6, tk6 = DemandMonitor(ZONES), Tracker()
+t6 = 0.0
+for i in range(int(30 * FPS)):
+    t6 = i / FPS
+    d = [det("car", 150, 400)]
+    if t6 >= 10:
+        d.append(det("car", 250, 400))
+    if 20 <= t6 < 20 + 5 / FPS:
+        d = d[1:]                             # A hidden for 5 frames: still waiting
+    tk6.update(d, t6)
+    mon6.update(d, t6)
+# Last frame is t=29.97, and each wait starts at confirmation (third frame,
+# +0.07 s): A 29.9 s, B 19.9 s.
+assert abs(mon6.delay("e") - 49.8) < 0.1, mon6.delay("e")
+assert abs(mon6.demand["eb-left"].delay - 29.9) < 0.1, mon6.demand["eb-left"].delay
+print(f"13. delay: A 29.9 s + B 19.9 s = {mon6.delay('e'):.1f} vehicle-s, "
+      "survives a 5-frame occlusion  OK")
+
+# 14. Green: A drives off and out of the lane; its wait drops out, B's goes on.
+y = 400
+for i in range(40):
+    t6 += 1 / FPS
+    y += 10
+    d = [det("car", 250, 400)]
+    if y < 690:
+        d.insert(0, det("car", 150, y))
+    tk6.update(d, t6)
+    mon6.update(d, t6)
+assert mon6.demand["eb-left"].delay == 0.0, mon6.demand["eb-left"].delay
+assert abs(mon6.delay("e") - (t6 - 10)) < 0.3, (mon6.delay("e"), t6)
+print(f"14. after A drives off: left 0.0, approach {mon6.delay('e'):.1f} vehicle-s (B only)  OK")
+
+# 15. Untracked detections queue but cannot accumulate a wait.
+mon7 = DemandMonitor(ZONES)
+for i in range(60):
+    mon7.update([det("car", 150, 400)], i / FPS)
+assert mon7.queue("e") == 1 and mon7.delay("e") == 0.0
+print("15. no tracker: queued 1, delay 0  OK")
+
 print("\nAll zone and demand checks passed.")
