@@ -116,4 +116,16 @@ assert sub.expected_arrivals() == {"w": 4.0}          # s has no fresh link: abs
 clk.t = T0 + 5
 assert sub.expected_arrivals() == {}                  # all stale: local adaptive
 print("ok: subscriber topics, weighting, stale and offline fall back")
+# new fields round-trip; old messages without them still parse; bad ones are dropped
+new = encode(build_message("INT-04", T0, 9, {"n": {"q": 4, "r": 6.0, "c": 10.0, "d": 30.5, "m": None}}))
+mn = parse_message(new)
+assert isinstance(mn, StateMsg) and mn.ap["n"]["d"] == 30.5 and mn.ap["n"]["m"] is None
+old = json.dumps({"v": 1, "node": "INT-04", "t": T0, "seq": 10, "health": "ok",
+                  "ap": {"n": {"q": 4, "r": 6.0, "c": 10.0}}})
+assert isinstance(parse_message(old), StateMsg)
+for bad in ({"d": "x"}, {"d": -5}, {"m": "far"}, {"m": 9999}, {"d": True}):
+    pl = json.dumps({"v": 1, "node": "INT-04", "t": T0, "seq": 11, "health": "ok",
+                     "ap": {"n": {"q": 4, "r": 6.0, "c": 10.0, **bad}}})
+    assert parse_message(pl) is None, bad
+print("ok: delay/queue_m accepted, old messages parse, bad values dropped")
 print("all MQTT subscriber checks passed")

@@ -85,6 +85,10 @@ def parse_message(payload: bytes | str, bounds: Bounds | None = None
             return None
         if "s" in a and not _num(a["s"]):
             return None
+        if "d" in a and not _num(a["d"]):
+            return None
+        if "m" in a and a["m"] is not None and not _num(a["m"]):
+            return None
     if not plausible(ap, bounds or Bounds()):
         return None
     return StateMsg(node, float(t), seq, health, ap)

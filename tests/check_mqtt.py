@@ -6,6 +6,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from aicam.demand import DemandMonitor
 from aicam.detection import Detection, Frame
+from aicam.homography import Homography
 from aicam.mqtt import Bounds, MqttPublisher, build_message
 from aicam.zones import Zone, ZoneMap
 
@@ -65,7 +66,8 @@ assert topic == "traffic/int-04/state" and not retain
 assert msg["v"] == 1 and msg["node"] == "INT-04" and msg["seq"] == 1
 assert msg["t"] == 1753180800.4 and msg["health"] == "ok"
 assert msg["ap"]["n"]["q"] == 3 and msg["ap"]["n"]["s"] == 0.0
-assert set(msg["ap"]["n"]) == {"q", "r", "c", "s"}
+assert set(msg["ap"]["n"]) == {"q", "r", "c", "s", "d", "m"}
+assert msg["ap"]["n"]["d"] >= 0.0 and msg["ap"]["n"]["m"] is None  # no homography: null
 assert len(payload) <= 256, len(payload)
 print(f"ok: message fields, {len(payload)} bytes")
 
@@ -98,6 +100,24 @@ pub3(frame_at(mon3, 1.0, n_cars=3))
 m3 = json.loads(client3.sent[0][1])
 assert m3["health"] == "fault" and "ap" not in m3 and pub3.rejected == 1
 print("ok: implausible readings rejected")
+
+# delay and queue metres: bounds, null allowed, round trip
+ok = {"q": 5, "r": 4.0, "c": 10.0}
+for extra, health in [({"d": 12.5, "m": 20.0}, "ok"), ({"d": 0.0, "m": None}, "ok"),
+                      ({"d": -1.0}, "fault"), ({"m": -0.1}, "fault"),
+                      ({"m": 501.0}, "fault"), ({"d": 1e9}, "fault")]:
+    assert build_message("INT-04", 1.0, 1, {"n": {**ok, **extra}})["health"] == health, extra
+mon4 = DemandMonitor(ZoneMap([Zone("nb", "n", "through", tuple(PIX))],
+                             frame_size=(1280, 720), site="INT-04"),
+                     homography=Homography.from_points(
+                         [(0, 0), (1000, 0), (1000, 1000), (0, 1000)],
+                         [(0, 100), (100, 100), (100, 0), (0, 0)]),
+                     stop_lines={"n": ((500, 720), (900, 720))})
+c4 = FakeClient()
+MqttPublisher(c4, mon4, clock=lambda: 1.0)(frame_at(mon4, 1.0))
+a4 = json.loads(c4.sent[0][1])["ap"]["n"]
+assert isinstance(a4["m"], float) and a4["m"] > 0 and a4["d"] >= 0, a4
+print("ok: delay and queue_m published, bounded, null when unmeasured")
 
 # clean stop
 client.sent.clear()

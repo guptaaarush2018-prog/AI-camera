@@ -194,9 +194,11 @@ print("11. single-frame blip excluded from demand  OK")
 # 12. The published payload has the shape ARCHITECTURE.md 5 specifies.
 snap = mon.snapshot()
 assert snap["node"] == "INT-04"
-assert set(snap) == {"node", "t", "queue", "rate", "clearance_s", "health"}
+assert set(snap) == {"node", "t", "queue", "rate", "clearance_s", "delay_s", "queue_m", "health"}
 assert snap["queue"] == {"e": 4}, snap["queue"]
 assert json.loads(json.dumps(snap)) == snap, "payload is not JSON-serialisable"
+assert snap["queue_m"] == {"e": None}, snap["queue_m"]      # uncalibrated: null, not 0
+assert snap["delay_s"] == {"e": round(mon.delay("e"), 1)}
 print(f"12. snapshot: {json.dumps(snap)}  OK")
 
 # 13. Accumulated delay: vehicle-seconds waited by the current queue (6.3).
@@ -254,6 +256,9 @@ mon8.update([], 0.0)
 assert mon8.queue_m("e") == 0.0
 mon8.update([det("car", 150, 650), det("car", 250, 400), det("car", 350, 600)], 0.1)
 assert abs(mon8.queue_m("e") - 30.0) < 1e-6, mon8.queue_m("e")
+snap8 = mon8.snapshot()
+assert snap8["queue_m"]["e"] == 30.0 and snap8["delay_s"]["e"] >= 0.0
+assert json.loads(json.dumps(snap8)) == snap8
 print(f"16. queue reaches {mon8.queue_m('e'):.1f} m back from the stop line  OK")
 
 # 17. Spillback config: optional, and strict when present.

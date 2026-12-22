@@ -258,7 +258,9 @@ class DemandMonitor:
     def snapshot(self) -> dict:
         """The state this node would publish — see ARCHITECTURE.md 5.
 
-        Rates are vehicles per minute.
+        Rates are vehicles per minute. `delay_s` is accumulated delay in
+        vehicle-seconds; `queue_m` is metres back from the stop line, None
+        (JSON null) when there is no homography or stop line to measure with.
         """
         return {
             "node": self.zones.site or "unknown",
@@ -268,6 +270,9 @@ class DemandMonitor:
             "clearance_s": {
                 a: round(self.clearance_seconds(a), 1) for a in self.zones.approaches
             },
+            "delay_s": {a: round(self.delay(a), 1) for a in self.zones.approaches},
+            "queue_m": {a: None if (q := self.queue_m(a)) is None else round(q, 1)
+                        for a in self.zones.approaches},
             "health": "ok",
         }
 

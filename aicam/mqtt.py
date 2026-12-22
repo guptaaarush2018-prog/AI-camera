@@ -36,6 +36,10 @@ class Bounds:
     max_queue: int = 80
     max_rate_per_min: float = 60.0
     max_clearance_s: float = 300.0
+    # Delay is vehicle-seconds summed over the queue: 80 vehicles each waiting
+    # ~4 minutes. Queue metres: storage beyond 500 m is not a real approach.
+    max_delay_s: float = 20000.0
+    max_queue_m: float = 500.0
 
 
 def topic_for(node: str, leaf: str) -> str:
@@ -52,6 +56,9 @@ def plausible(ap: dict, bounds: Bounds) -> bool:
         0 <= a["q"] <= bounds.max_queue
         and 0 <= a["r"] <= bounds.max_rate_per_min
         and 0 <= a["c"] <= bounds.max_clearance_s
+        # Optional: older nodes omit them. "m" is null when unmeasured.
+        and ("d" not in a or 0 <= a["d"] <= bounds.max_delay_s)
+        and ("m" not in a or a["m"] is None or 0 <= a["m"] <= bounds.max_queue_m)
         for a in ap.values()
     )
 
@@ -129,7 +136,10 @@ class MqttPublisher:
         ap = {}
         for a in m.zones.approaches:
             entry = {"q": m.queue(a), "r": round(m.rate(a), 1),
-                     "c": round(m.clearance_seconds(a), 1)}
+                     "c": round(m.clearance_seconds(a), 1),
+                     "d": round(m.delay(a), 1)}
+            qm = m.queue_m(a)
+            entry["m"] = None if qm is None else round(qm, 1)
             if speeds.get(a):
                 entry["s"] = round(_median(speeds[a]), 1)
             ap[a] = entry

@@ -19,7 +19,8 @@ retained health topic is what tells a new subscriber whether the node is alive.
 
 ```json
 {"v":1,"node":"INT-04","t":1753180800.4,"seq":812,"health":"ok",
- "ap":{"n":{"q":7,"r":4.2,"c":16.0,"s":6.1},"e":{"q":12,"r":9.8,"c":26.0}}}
+ "ap":{"n":{"q":7,"r":4.2,"c":16.0,"s":6.1,"d":84.5,"m":22.4},
+       "e":{"q":12,"r":9.8,"c":26.0,"d":210.0,"m":null}}}
 ```
 
 | Field | Meaning |
@@ -29,11 +30,15 @@ retained health topic is what tells a new subscriber whether the node is alive.
 | `t` | wall-clock epoch seconds (NTP), for neighbours to expire stale state |
 | `seq` | counter since start; a gap means a lost message, a reset means a reboot |
 | `health` | `ok`, `fault` (readings rejected, see below), or `offline` (last will only) |
-| `ap` | per approach: `q` queued vehicles, `r` arrivals per minute, `c` green seconds to clear (the 6.3 currency), `s` median speed in m/s (left out when speeds are px/s, since pixels are not a speed) |
+| `ap` | per approach: `q` queued vehicles, `r` arrivals per minute, `c` green seconds to clear (the 6.3 currency), `s` median speed in m/s (left out when speeds are px/s, since pixels are not a speed), `d` accumulated delay in vehicle-seconds (sum over waiting vehicles of time stopped, ARCHITECTURE.md 6.3), `m` queue length in metres from the stop line to the farthest stopped vehicle, `null` when unmeasured (no homography or stop line; 0.0 means measured and nobody queued) |
 
-About 130 bytes of compact JSON for two approaches, ~190 for four, at 1 msg/s.
+`d` and `m` were added without a version bump: both are optional, so a
+subscriber must accept messages without them (ours does), and a publisher
+without calibration sends `"m":null`. A reader must not treat null as 0.
+
+About 180 bytes of compact JSON for two approaches, ~290 for four, at 1 msg/s.
 That is above ARCHITECTURE.md's 100 bytes/s CBOR figure; the budget
-test fails above 256 bytes. CBOR and signing are follow-ups (below), and CBOR
+two-approach test fails above 256 bytes. CBOR and signing are follow-ups (below), and CBOR
 should bring it back near 100.
 
 The platoon block from the architecture sketch is not here: it needs the
@@ -45,7 +50,7 @@ A reading outside the bounds is rejected, not clamped (ARCHITECTURE.md 8:
 "no intersection sees 900 vehicles a minute"). The node publishes
 `{"v":1,"node":..,"t":..,"seq":..,"health":"fault"}` with no `ap`, so neighbours
 fall back to local-adaptive instead of trusting it. Defaults, in `Bounds`:
-queue <= 80 per approach, rate <= 60 per minute per approach, clearance <= 300 s.
+queue <= 80 per approach, rate <= 60 per minute per approach, clearance <= 300 s, delay 0..20000 vehicle-seconds, queue length null or 0..500 m.
 These are our choices; change them in config for a given junction.
 
 ## Receiving side
