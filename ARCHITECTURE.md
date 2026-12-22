@@ -95,7 +95,18 @@ monitor needs no signal state. The queue-length override (6.3) is built too:
 `DemandMonitor.queue_m()` measures how far back the queue reaches from a stop line set in
 the site config, in metres through the homography, and an approach whose queue reaches 0.8
 of its configured storage gets green first, up to its max green while the others keep their
-minimum. It is not wired to anything.
+minimum.
+
+The advice now runs in `main.py`, log only. With a `timing` section in the site config,
+`aicam/advisory_log.py` calls `advise()` every 10 s of source time (`--advise-every`) and
+prints the split to stderr; it has no other output and drives no signal. With
+`--neighbours` and `--mqtt-host`, an `MqttSubscriber` listens to the neighbours named in the
+config's `neighbours` links on the same client as the publisher, and the logger asks it for
+expected arrivals at each tick. The subscriber has already dropped stale (over `timeout_s`,
+default 3 s, on the wall clock against the message's own `t`), faulty and offline
+neighbours, so an empty answer gives `local` advice and anything else can give
+`coordinated`. Without paho-mqtt, links or a broker host, the node says so and logs local
+advice. Neither path has run against a real broker.
 
 ---
 

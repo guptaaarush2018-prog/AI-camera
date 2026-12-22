@@ -54,6 +54,11 @@ def parse_args():
     parser.add_argument("--mqtt-host", help="publish state to this MQTT broker "
                         "(needs --zones and paho-mqtt; off by default)")
     parser.add_argument("--mqtt-port", type=int, default=1883)
+    parser.add_argument("--neighbours", action="store_true",
+                        help="subscribe to the neighbours linked in the --zones config "
+                             "on the --mqtt-host broker, so the advisory log can show "
+                             "coordinated advice. Without paho-mqtt or links it says so "
+                             "and runs local only")
     parser.add_argument("--advise-every", type=float, default=DEFAULT_EVERY_S,
                         metavar="SECONDS",
                         help="log a recommended green split to stderr this often "
@@ -160,28 +165,65 @@ def main():
         # Appended, so it runs after the tracker — it needs IDs to tell an
         # arrival from a vehicle it already counted, and speed to spot a queue.
         pipeline.processors.append(monitor)
+        links = []
+        if args.neighbours:
+            from aicam.neighbours import load_links
+            links = load_links(cfg)
+            if not args.mqtt_host:
+                print("--neighbours needs --mqtt-host: neighbour input off, "
+                      "advice local only", file=sys.stderr)
+                links = []
+            elif not links:
+                print(f"--neighbours: no links in {args.zones}, advice local only",
+                      file=sys.stderr)
+        paho = None
         if args.mqtt_host:
             # Lazy, like the detectors: paho is not a dependency of the rest.
             try:
                 import paho.mqtt.client as paho
             except ImportError:
-                sys.exit("--mqtt-host needs paho-mqtt: .venv/bin/python -m pip install paho-mqtt")
+                if not links:
+                    sys.exit("--mqtt-host needs paho-mqtt: "
+                             ".venv/bin/python -m pip install paho-mqtt")
+                # Neighbour input is optional by design (ARCHITECTURE.md 8):
+                # losing it means local advice, not no advice.
+                print("paho-mqtt not installed: not publishing, neighbour input off, "
+                      "advice local only (.venv/bin/python -m pip install paho-mqtt)",
+                      file=sys.stderr)
+                links = []
+        subscriber = None
+        if paho is not None:
             from aicam.mqtt import MqttPublisher
             client = paho.Client(getattr(paho, "CallbackAPIVersion", None).VERSION2) \
                 if hasattr(paho, "CallbackAPIVersion") else paho.Client()
             # The publisher sets the last will, which must precede connect.
             publisher = MqttPublisher(client, monitor)
+            if links:
+                from aicam.neighbours import MqttSubscriber, NeighbourState, load_timeout
+                # Wall clock: message `t` is the neighbour's epoch time, so this
+                # is right for the camera and for a video replayed live alike.
+                subscriber = MqttSubscriber(
+                    client, NeighbourState(timeout_s=load_timeout(cfg)), links)
+                # Subscribe on every connect: a reconnect drops subscriptions.
+                # *args covers paho 1.x and 2.x callback signatures.
+                client.on_connect = lambda *_: subscriber.start()
+                print(f"neighbour input on: {', '.join(subscriber.nodes)}",
+                      file=sys.stderr)
             client.connect(args.mqtt_host, args.mqtt_port)
             client.loop_start()
             publisher.start()
             pipeline.processors.append(publisher)
         # After the monitor, which it reads. Log only: it has no output but stderr.
-        advisor = make_advisory_logger(cfg, monitor, list(zone_map.approaches),
-                                       args.advise_every)
+        advisor = make_advisory_logger(
+            cfg, monitor, list(zone_map.approaches), args.advise_every,
+            arrivals=subscriber.expected_arrivals if subscriber else None)
         if advisor is not None:
             pipeline.processors.append(advisor)
             print(f"advisory logging on, every {args.advise_every:g}s of source time "
                   "(log only, drives no signal)", file=sys.stderr)
+        elif subscriber is not None:
+            print("neighbour input has no consumer: the advisory log is off "
+                  "(no 'timing' section or --advise-every 0)", file=sys.stderr)
         print(f"{len(zone_map)} zones from {args.zones}, approaches: "
               f"{', '.join(zone_map.approaches)}", file=sys.stderr)
         if tracker is None:

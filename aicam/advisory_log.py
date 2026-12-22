@@ -6,11 +6,15 @@ safety layer and signal hardware are out of reach by construction
 (CLAUDE.md, "The constraint that outranks everything"). It exists so the
 advice can be watched against real footage before anyone considers acting on it.
 
-Neighbour arrivals are not wired yet, so the advice is always local control.
+Neighbour input comes in through `arrivals`, a callable returning expected
+arrivals per minute on our approaches (`MqttSubscriber.expected_arrivals`).
+The subscriber already drops stale, faulty and offline neighbours, so an empty
+answer means "no information" and the advice is local; without the callable
+it is always local.
 """
 
 import sys
-from typing import Any, TextIO
+from typing import Any, Callable, TextIO
 
 from aicam.advisory import Timing, advise, demand_from_monitor, load_timing
 from aicam.demand import load_spillback
@@ -30,7 +34,8 @@ class AdvisoryLogger:
     def __init__(self, monitor: Any, approaches: list[str], timing: Timing,
                  every_s: float = DEFAULT_EVERY_S,
                  spillback_m: dict[str, float] | None = None,
-                 out: TextIO | None = None) -> None:
+                 out: TextIO | None = None,
+                 arrivals: Callable[[], dict[str, float]] | None = None) -> None:
         if every_s <= 0:
             raise ValueError(f"every_s must be over 0, got {every_s}")
         self.monitor = monitor
@@ -39,6 +44,7 @@ class AdvisoryLogger:
         self.every_s = every_s
         self.spillback_m = spillback_m or None
         self.out = out
+        self.arrivals = arrivals
         self._next: float | None = None
 
     def __call__(self, frame: Frame) -> None:
@@ -60,9 +66,12 @@ class AdvisoryLogger:
         start = getattr(self.monitor, "start", None)
         at = t - start if start is not None else t
         try:
+            # Freshness is judged inside the subscriber, on its own clock, so
+            # advise() gets no neighbours_at/now: what arrives here is in date.
             rec = advise(demand_from_monitor(self.monitor, self.approaches),
                          self.timing.limits, self.timing.cycle_s,
                          intergreen_s=self.timing.intergreen_s,
+                         neighbour_arrivals=self.arrivals() if self.arrivals else None,
                          spillback_m=self.spillback_m)
         except ValueError as e:
             # advise() raises instead of guessing; in a log that is a result too.
@@ -75,7 +84,9 @@ class AdvisoryLogger:
 
 def make_advisory_logger(cfg: dict[str, Any], monitor: Any, approaches: list[str],
                          every_s: float = DEFAULT_EVERY_S,
-                         out: TextIO | None = None) -> AdvisoryLogger | None:
+                         out: TextIO | None = None,
+                         arrivals: Callable[[], dict[str, float]] | None = None
+                         ) -> AdvisoryLogger | None:
     """An AdvisoryLogger for a site config, or None if it should not run.
 
     None when `every_s` is 0 (switched off) or the config has no `timing`
@@ -89,4 +100,4 @@ def make_advisory_logger(cfg: dict[str, Any], monitor: Any, approaches: list[str
     if timing is None:
         return None
     spill = {a: s.limit_m for a, s in load_spillback(cfg).items()}
-    return AdvisoryLogger(monitor, approaches, timing, every_s, spill, out)
+    return AdvisoryLogger(monitor, approaches, timing, every_s, spill, out, arrivals)
