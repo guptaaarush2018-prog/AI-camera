@@ -111,6 +111,16 @@ that road (the fuller one if an approach feeds several). A null `m` or a stale
 neighbour leaves the approach out. The advisory holds an approach to min green
 at 0.8. `d` is not used by a receiver; see `advise()` for why.
 
+Direction rule. A neighbour's approach is an inbound road at their junction.
+`links` name approaches whose traffic comes to us; `downstream` names approaches
+our traffic joins. One approach cannot do both, so `load_downstream` raises when
+the same neighbour node and approach is a `links` source and a `downstream`
+destination (`check_directions`), which usually means an approach named from the
+wrong end. A two-way road is allowed: the same node in both lists with different
+approaches, or one of our approaches fed by a link and also feeding a downstream
+entry. `config/int-04.example.json` does this with INT-05: it sends us traffic
+on its `w` approach and receives ours on its `e` approach.
+
 ## Follow-ups
 
 - Signed messages (ARCHITECTURE.md 8). Not done: needs a key-management decision.

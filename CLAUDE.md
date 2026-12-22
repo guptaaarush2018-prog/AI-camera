@@ -14,7 +14,7 @@ of truth for intent. This file covers how to work in the repo.
 | Detection | Built — Hailo-8L, stock YOLOv8s `.hef`, ~30 fps at 1280×720 |
 | Tracking | Built — IDs, speed, heading, unique counts ([aicam/tracking.py](aicam/tracking.py)) |
 | Video file input | Built — [aicam/video.py](aicam/video.py), makes detection repeatable |
-| Lane zones | Built — [aicam/zones.py](aicam/zones.py) + [tools/draw_zones.py](tools/draw_zones.py) |
+| Lane zones | Built — [aicam/zones.py](aicam/zones.py) + [tools/draw_zones.py](tools/draw_zones.py); key `l` also records spillback stop lines (two clicks per approach, `add_stop_line`, tested in [tests/check_draw_zones.py](tests/check_draw_zones.py)), keeps an existing `--out` file's other sections |
 | Queue / arrival rate / turning split | Built — [aicam/demand.py](aicam/demand.py); the snapshot also carries per-approach `delay_s` and `queue_m` |
 | Mac stand-in detector | Built — `--detector motion`, OpenCV MOG2 background subtraction ([aicam/detectors/motion_detector.py](aicam/detectors/motion_detector.py)); every moving blob is a "car" |
 | Homography (real units) | Built — [aicam/homography.py](aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
@@ -73,6 +73,7 @@ python3 tests/check_tracking.py          # tracker, pure synthetic detections
 .venv/bin/python tests/check_advisory.py  # Phase 3 green split: local, platoon, stale, delay, spillback, clamps
 .venv/bin/python tests/check_timing_config.py  # timing section: load, reject bad input, advise() from it
 .venv/bin/python tests/check_advisory_log.py  # log-only advisory: interval, line format, off switches
+.venv/bin/python tests/check_draw_zones.py  # draw_zones stop-line logic, no window
 .venv/bin/python tests/check_advisory_neighbours.py  # advisory log with a fake neighbour: coordinated, then stale -> local
 ```
 

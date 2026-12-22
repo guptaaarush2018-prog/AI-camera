@@ -11,14 +11,21 @@ Click to place polygon corners. Then:
     ENTER   finish this zone and name it (in the terminal)
     u       undo the last point
     r       restart this zone
+    l       stop-line mode: type the approach in the terminal, then click
+            exactly two points; ENTER asks for limit_m (queue storage, metres)
     s       save and quit
     q       quit without saving
+
+Stop lines go to the config's `spillback` section. If --out already exists, its
+other sections (homography, timing, neighbours) and any spillback entry you did
+not redraw are kept; only zones are replaced by what you drew.
 
 Needs a display. On a headless Pi, grab a frame with --video and run this on a
 machine with a monitor — the config is just JSON and travels fine.
 """
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -30,6 +37,54 @@ from aicam.zones import DEFAULT_PCU, Zone, ZoneMap  # noqa: E402
 
 WINDOW = "Draw lane zones"
 COLORS = [(0, 200, 255), (0, 255, 120), (255, 140, 0), (255, 80, 200), (120, 200, 255)]
+
+
+def add_stop_point(pending, point):
+    """Add one click to a stop line in progress; a stop line is exactly two points."""
+    if len(pending) >= 2:
+        raise ValueError("a stop line has exactly two points; u to undo or r to restart")
+    new = [*pending, (int(point[0]), int(point[1]))]
+    if len(new) == 2 and new[0] == new[1]:
+        raise ValueError("the two stop-line points must differ")
+    return new
+
+
+def add_stop_line(config, approach, p1, p2, limit_m=None):
+    """Return a copy of `config` with a spillback stop line set for `approach`.
+
+    An existing `limit_m` for that approach is kept (the engineer measured it),
+    and every other section is untouched. A new approach needs `limit_m`, since
+    load_spillback rejects an entry without one. The approach must already have
+    a zone, as load_spillback requires.
+    """
+    if approach not in {z["approach"] for z in config.get("zones", [])}:
+        raise ValueError(f"no zone has approach {approach!r}")
+    if tuple(p1) == tuple(p2):
+        raise ValueError("the two stop-line points must differ")
+    out = dict(config)
+    spill = dict(out.get("spillback") or {})
+    entry = dict(spill.get(approach) or {})
+    if limit_m is not None:
+        if isinstance(limit_m, bool) or not limit_m > 0:
+            raise ValueError("limit_m must be a number over 0")
+        entry["limit_m"] = float(limit_m)
+    if "limit_m" not in entry:
+        raise ValueError(f"approach {approach!r} has no limit_m yet; give one")
+    entry["stop_line"] = [[p1[0], p1[1]], [p2[0], p2[1]]]
+    spill[approach] = entry
+    out["spillback"] = spill
+    return out
+
+
+def merge_config(drawn, existing):
+    """The drawn zones over an existing config: other sections and spillback kept."""
+    out = dict(existing or {})
+    out.update(drawn)                      # site, frame_size, pcu, zones are replaced
+    spill = dict((existing or {}).get("spillback") or {})
+    spill.update(drawn.get("spillback") or {})
+    if spill:
+        out["spillback"] = spill
+    return out
 
 
 def parse_args():
@@ -63,7 +118,7 @@ def load_frame(args):
     return image
 
 
-def render(base, zones, current):
+def render(base, zones, current, stop_lines=None, mode="zone"):
     canvas = base.copy()
     for i, zone in enumerate(zones):
         color = COLORS[i % len(COLORS)]
@@ -80,8 +135,17 @@ def render(base, zones, current):
     if len(current) > 1:
         cv2.polylines(canvas, [_np_array(current)], False, color, 2)
 
-    cv2.putText(canvas, f"{len(zones)} zone(s) - ENTER finish, u undo, r restart, s save, q quit",
-                (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
+    for approach, entry in (stop_lines or {}).items():
+        if not isinstance(entry, dict) or "stop_line" not in entry:
+            continue                        # _comment
+        a, b = (tuple(int(v) for v in pt) for pt in entry["stop_line"])
+        cv2.line(canvas, a, b, (0, 0, 255), 3)
+        cv2.putText(canvas, f"stop {approach}", (a[0], a[1] - 6),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1, cv2.LINE_AA)
+
+    hint = ("STOP LINE: click 2 points, ENTER done, u undo, r restart" if mode == "line"
+            else f"{len(zones)} zone(s) - ENTER finish, u undo, r restart, l stop line, s save, q quit")
+    cv2.putText(canvas, hint, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
     return canvas
 
 
@@ -97,20 +161,58 @@ def main():
     print(f"Frame is {width}x{height}")
 
     zones: list[Zone] = []
+    stop_cfg: dict = {}                      # {"zones": [...], "spillback": {...}} as drawn
+    mode, line_approach = "zone", ""
+    existing = {}
+    if Path(args.out).exists():
+        try:
+            existing = json.loads(Path(args.out).read_text())
+        except ValueError:
+            existing = {}
+    stop_cfg = {"zones": [], "spillback": dict(existing.get("spillback") or {})}
     current: list[tuple[int, int]] = []
 
     def on_mouse(event, x, y, _flags, _param):
         if event == cv2.EVENT_LBUTTONDOWN:
-            current.append((x, y))
+            if mode == "line":
+                try:
+                    current[:] = add_stop_point(current, (x, y))
+                except ValueError as e:
+                    print(e)
+            else:
+                current.append((x, y))
 
     cv2.namedWindow(WINDOW)
     cv2.setMouseCallback(WINDOW, on_mouse)
 
     while True:
-        cv2.imshow(WINDOW, render(base, zones, current))
+        cv2.imshow(WINDOW, render(base, zones, current, stop_cfg["spillback"], mode))
         key = cv2.waitKey(20) & 0xFF
 
-        if key in (13, 10):                      # ENTER
+        if key == ord("l") and mode == "zone":
+            known = sorted({z.approach for z in zones})
+            line_approach = input(f"Stop line for approach {known}: ").strip().lower()
+            if line_approach not in known:
+                print("Draw a zone for that approach first.")
+                continue
+            mode, current = "line", []
+        elif key in (13, 10) and mode == "line":
+            if len(current) != 2:
+                print("A stop line needs exactly two points.")
+                continue
+            have = (stop_cfg["spillback"].get(line_approach) or {}).get("limit_m")
+            raw = input(f"limit_m, queue storage in metres [{have or 'required'}]: ").strip()
+            try:
+                stop_cfg = add_stop_line(
+                    {"zones": [{"approach": z.approach} for z in zones],
+                     "spillback": stop_cfg["spillback"]},
+                    line_approach, current[0], current[1], float(raw) if raw else None)
+            except ValueError as e:
+                print(e)
+                continue
+            print(f"Stop line set for {line_approach}.")
+            mode, current = "zone", []
+        elif key in (13, 10):                    # ENTER
             if len(current) < 3:
                 print("A zone needs at least 3 points.")
                 continue
@@ -124,6 +226,8 @@ def main():
             current.pop()
         elif key == ord("r"):
             current = []
+        elif key == 27 and mode == "line":       # ESC leaves stop-line mode
+            mode, current = "zone", []
         elif key == ord("s"):
             break
         elif key == ord("q"):
@@ -139,7 +243,10 @@ def main():
 
     zone_map = ZoneMap(zones, (width, height), dict(DEFAULT_PCU), args.site)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    zone_map.save(args.out)
+    drawn = zone_map.to_dict()
+    if stop_cfg["spillback"]:
+        drawn["spillback"] = stop_cfg["spillback"]
+    Path(args.out).write_text(json.dumps(merge_config(drawn, existing), indent=2) + "\n")
     print(f"Wrote {len(zones)} zone(s) to {args.out}")
 
 
