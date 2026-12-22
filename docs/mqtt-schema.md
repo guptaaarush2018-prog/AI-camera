@@ -72,6 +72,25 @@ the local-adaptive fallback in ARCHITECTURE.md 8.
 Site config lists links: neighbour node, neighbour approach, our approach, and
 `share`, the fraction of that approach's traffic that reaches ours (the
 neighbour's turning split toward us, measured or estimated by the engineer).
+It is the optional `neighbours` section of the site JSON, read by
+`load_links` / `load_timeout` in `aicam/neighbours.py`:
+
+```json
+"neighbours": {
+  "timeout_s": 3.0,
+  "links": [
+    {"from_node": "INT-03", "from_approach": "e", "to_approach": "n", "share": 0.6}
+  ]
+}
+```
+
+`share` defaults to 1. Bad input raises `ValueError` instead of being skipped: a
+dropped link would read as "nothing is coming". Rules: `share` in [0, 1];
+`to_approach` must be an approach with a zone in the same file; no duplicate
+links; shares out of one neighbour approach add up to at most 1; a link may
+not come from this site itself (`node`, else `site`). `from_approach` is in the
+neighbour's naming and is not checked. No section means no links. Checks:
+`tests/check_links_config.py`.
 
 ```
 expected arrivals/min on our approach A = sum over links into A of share x r
@@ -87,6 +106,6 @@ It uses `r` only; queue and platoon timing need the Phase 3 advisory.
 - Signed messages (ARCHITECTURE.md 8). Not done: needs a key-management decision.
 - CBOR on the wire.
 - Subscriber wired into `main.py`: waits for the Phase 3 advisory, the only consumer.
-- Link config (`share` per neighbour approach) in the site JSON.
+- Link config is loaded but not yet passed to a subscriber from `main.py` (see above).
 - Tested only with a fake client. Mosquitto is not installed here and `paho-mqtt`
   is not a dependency yet.

@@ -19,7 +19,7 @@ of truth for intent. This file covers how to work in the repo.
 | Mac stand-in detector | Built — `--detector motion`, OpenCV MOG2 background subtraction ([aicam/detectors/motion_detector.py](aicam/detectors/motion_detector.py)); every moving blob is a "car" |
 | Homography (real units) | Built — [aicam/homography.py](aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
 | MQTT state publisher (Phase 2) | Built, fake-client tests only — [aicam/mqtt.py](aicam/mqtt.py), [docs/mqtt-schema.md](docs/mqtt-schema.md); `--mqtt-host` is off by default, not run against a broker. Signing, CBOR not built |
-| MQTT subscriber (Phase 2) | Built, fake-client tests only — [aicam/neighbours.py](aicam/neighbours.py): validation, 3 s stale timeout, fault/offline handling, expected arrivals per approach. Not wired into `main.py` (no consumer until Phase 3) |
+| MQTT subscriber (Phase 2) | Built, fake-client tests only — [aicam/neighbours.py](aicam/neighbours.py): validation, 3 s stale timeout, fault/offline handling, expected arrivals per approach. Link config loads from the site JSON `neighbours` section (`load_links`). Not wired into `main.py` (no consumer until Phase 3) |
 | Signal advisory (Phase 3) | Not built |
 
 Phase 1 is functionally complete but **validated only against synthetic input** — the
@@ -66,6 +66,7 @@ python3 tests/check_tracking.py          # tracker, pure synthetic detections
 .venv/bin/python tests/check_motion_detector.py  # motion detector + main.py end to end
 .venv/bin/python tests/check_mqtt.py     # MQTT message, rate limit, last will (fake client)
 .venv/bin/python tests/check_mqtt_subscriber.py  # neighbour state: parse, stale, seq, offline
+.venv/bin/python tests/check_links_config.py  # neighbour links in the site config
 ```
 
 Plain asserts, no pytest (not installed), no camera or Hailo needed — they drive the

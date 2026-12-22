@@ -168,6 +168,69 @@ class Link:
     share: float = 1.0
 
 
+def load_links(cfg: dict[str, Any]) -> list[Link]:
+    """Links from a site config's optional `neighbours` section.
+
+    No section means no links: the site runs on local adaptive control alone.
+    Anything malformed raises ValueError rather than being skipped, because a
+    silently dropped link looks exactly like "neighbours say nothing is coming".
+
+    `to_approach` must be an approach drawn in the config's own zones. The
+    neighbour's `from_approach` is in their naming, so it is not checkable here.
+    Shares out of one neighbour approach may not add up past 1: that traffic
+    cannot arrive in two places at once, so a sum over 1 is a typo that would
+    overstate demand.
+    """
+    sec = cfg.get("neighbours")
+    if sec is None:
+        return []
+    if not isinstance(sec, dict):
+        raise ValueError("neighbours: must be an object")
+    raw = sec.get("links", [])
+    if not isinstance(raw, list):
+        raise ValueError("neighbours.links: must be a list")
+    ours = {z["approach"] for z in cfg.get("zones", [])}
+    me = sec.get("node") or cfg.get("site")
+    links: list[Link] = []
+    seen: set[tuple[str, str, str]] = set()
+    totals: dict[tuple[str, str], float] = {}
+    for i, d in enumerate(raw):
+        where = f"neighbours.links[{i}]"
+        if not isinstance(d, dict):
+            raise ValueError(f"{where}: must be an object")
+        for k in ("from_node", "from_approach", "to_approach"):
+            if not isinstance(d.get(k), str) or not d[k]:
+                raise ValueError(f"{where}: {k} must be a non-empty string")
+        share = d.get("share", 1.0)
+        if isinstance(share, bool) or not isinstance(share, (int, float)) \
+                or not 0.0 <= share <= 1.0:
+            raise ValueError(f"{where}: share must be a number in [0, 1], got {share!r}")
+        if d["from_node"] == me:
+            raise ValueError(f"{where}: from_node {me!r} is this site itself")
+        if d["to_approach"] not in ours:
+            raise ValueError(f"{where}: to_approach {d['to_approach']!r} has no zone "
+                             f"(approaches: {sorted(ours)})")
+        key = (d["from_node"], d["from_approach"], d["to_approach"])
+        if key in seen:
+            raise ValueError(f"{where}: duplicate link {key}")
+        seen.add(key)
+        src = key[:2]
+        totals[src] = totals.get(src, 0.0) + float(share)
+        if totals[src] > 1.0 + 1e-9:
+            raise ValueError(f"{where}: shares from {src[0]}/{src[1]} add up to "
+                             f"{totals[src]:.2f}, over 1")
+        links.append(Link(d["from_node"], d["from_approach"], d["to_approach"], float(share)))
+    return links
+
+
+def load_timeout(cfg: dict[str, Any], default: float = 3.0) -> float:
+    """`neighbours.timeout_s`, the stale-state limit, or `default` if unset."""
+    v = (cfg.get("neighbours") or {}).get("timeout_s", default)
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+        raise ValueError(f"neighbours.timeout_s must be a positive number, got {v!r}")
+    return float(v)
+
+
 def expected_arrivals(state: NeighbourState, links: list[Link]) -> dict[str, float]:
     """Expected arrivals per minute on each of our approaches, from fresh neighbours.
 

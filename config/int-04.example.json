@@ -14,6 +14,15 @@
     "pixels": [[500, 300], [780, 300], [1000, 700], [300, 700]],
     "metres": [[0, 10], [3.5, 10], [3.5, 0], [0, 0]]
   },
+  "neighbours": {
+    "_comment": "Example only. Links are measured or estimated by the engineer. from_approach is in the neighbour's naming; to_approach must be one of our zone approaches. Shares out of one neighbour approach add up to at most 1.",
+    "timeout_s": 3.0,
+    "links": [
+      {"from_node": "INT-03", "from_approach": "e", "to_approach": "n", "share": 0.6},
+      {"from_node": "INT-03", "from_approach": "e", "to_approach": "e", "share": 0.3},
+      {"from_node": "INT-05", "from_approach": "w", "to_approach": "e", "share": 0.8}
+    ]
+  },
   "zones": [
     {
       "name": "eb-left",
