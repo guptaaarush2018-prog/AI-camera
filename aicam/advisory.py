@@ -116,7 +116,9 @@ def load_timing(cfg: dict[str, Any]) -> Timing | None:
 
     Every approach drawn in the zones needs limits, and no others may appear,
     since `advise()` requires limits and demand to cover the same approaches.
-    The minimums plus intergreen must fit in the cycle.
+    The minimums plus intergreen must fit in the cycle, and the maximums plus
+    intergreen must fill it: otherwise no split exists and `advise()` would
+    raise the same error on every call.
     """
     sec = cfg.get("timing")
     if sec is None:
@@ -151,6 +153,10 @@ def load_timing(cfg: dict[str, Any]) -> Timing | None:
     if need > cycle + 1e-9:
         raise ValueError(f"timing: minimum greens plus intergreen add up to {need} s, "
                          f"over the {cycle} s cycle")
+    room = sum(l.max_green for l in limits.values()) + inter
+    if room < cycle - 1e-9:
+        raise ValueError(f"timing: maximum greens plus intergreen add up to {room} s, "
+                         f"under the {cycle} s cycle")
     return Timing(cycle, inter, limits)
 
 

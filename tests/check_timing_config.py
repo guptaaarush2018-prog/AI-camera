@@ -46,10 +46,19 @@ rejects(lambda c: c["timing"].pop("cycle_s"), "required")
 rejects(lambda c: c["timing"].update(intergreen_s=-2), "intergreen_s")
 rejects(lambda c: c["timing"].update(intergreen_s=90), "no green")
 rejects(lambda c: c["timing"].update(cycle_s=25), "over the 25")  # 10 + 10 + 8 > 25
+rejects(lambda c: A(c)["e"].update(max_green=30) or A(c)["n"].update(max_green=30),
+        "under the 90")  # 30 + 30 + 8 < 90
 rejects(lambda c: c["timing"].update(approaches={}), "non-empty")
 rejects(lambda c: A(c).update(e=[]), "must be an object")
 rejects(lambda c: c.update(timing=[]), "object")
 print("ok: bad timing raises")
+
+# Maximums plus intergreen exactly equal to the cycle is a valid, if rigid, timing.
+c = copy.deepcopy(cfg)
+A(c)["e"]["max_green"] = 42
+A(c)["n"]["max_green"] = 40   # 42 + 40 + 8 == 90
+assert load_timing(c) is not None
+print("ok: max greens that exactly fill the cycle load")
 
 # advise() fed straight from the loaded timing
 D = {"e": ApproachDemand(20, 10), "n": ApproachDemand(10, 5)}
