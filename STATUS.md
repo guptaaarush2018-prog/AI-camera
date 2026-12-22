@@ -5,7 +5,7 @@ Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a
 ## What works
 - Detection (Hailo, stock YOLOv8s), tracking, video-file input, lane zones, and demand measurement (queue, arrival rate, turning split) are built.
 - Speeds are in m/s when the zone config has a `"homography"` block (four pixel points and their positions in metres): the tracker converts, and `DemandMonitor` counts a vehicle as queued below 1 m/s. Without the block it falls back to px/s and the old 15 px/s threshold. `extra["speed_unit"]` says which.
-- Not built: MQTT/coordination, signal advisory.
+- MQTT state publisher built (`aicam/mqtt.py`, schema in `docs/mqtt-schema.md`), checked with a fake client only; never run against a broker or paho. Not built: signing, CBOR, subscriber side, signal advisory.
 - Everything is validated only on synthetic input, not real traffic footage.
 - `index.html` is the pitch site and adaptive-vs-fixed simulation.
 
@@ -30,7 +30,7 @@ On the Pi, with `.venv/bin/python`: `main.py` (preview), `main.py --headless`, `
 - DONE (2026-12-22): Mac stand-in detector. `--detector motion` (default stays `hailo`) uses OpenCV MOG2 background subtraction plus contour boxes, all labelled "car", in `aicam/detectors/motion_detector.py`. picamera2 is now imported only when the Hailo detector is built, so `main.py` loads on the Mac; choosing `hailo` there says to use `--detector motion`. `tests/check_motion_detector.py` drives a synthetic car across a textured scene: one box per frame within 8 px of the car, nothing on the empty road, and a headless `main.py --video ... --detector motion --zones ... --save` run exits 0 with 1 unique car, zone arrivals and a median speed of 14.9 m/s against a true 15. Limits: no classes, touching cars merge, a car stopped over ~30 s fades into the background. Not yet run on real footage.
 - Option, not built: a real CPU YOLO on the Mac. The cheapest route is OpenCV's own DNN module loading a YOLOv8s ONNX export (~45 MB, no new pip package), behind the same `Detector` interface; `ultralytics` or Core ML would work too but pull in large dependencies. Worth it once there is real footage, because the motion detector can't give class counts or separate a dense queue. Not done here: it needs a model download.
 - Build the homography (pixels to metres) from a still image with four reference points. It is pure geometry and needs no Pi.
-- MQTT message schema and publisher, tested against a local broker, plus a stub for the signal advisory.
+- DONE (2026-12-22): MQTT schema and publisher with fake-client tests (`tests/check_mqtt.py`). Still open: run against a real broker, signing, and a stub for the signal advisory.
 - Run real traffic footage through the pipeline to check the perception. This is the biggest open gap.
 - A webcam can stand in for the camera, but this session did not use it.
 

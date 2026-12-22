@@ -18,7 +18,7 @@ of truth for intent. This file covers how to work in the repo.
 | Queue / arrival rate / turning split | Built — [aicam/demand.py](aicam/demand.py) |
 | Mac stand-in detector | Built — `--detector motion`, OpenCV MOG2 background subtraction ([aicam/detectors/motion_detector.py](aicam/detectors/motion_detector.py)); every moving blob is a "car" |
 | Homography (real units) | Built — [aicam/homography.py](aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
-| MQTT / coordination (Phase 2) | Not built |
+| MQTT state publisher (Phase 2) | Built, fake-client tests only — [aicam/mqtt.py](aicam/mqtt.py), [docs/mqtt-schema.md](docs/mqtt-schema.md); `--mqtt-host` is off by default, not run against a broker. Signing, CBOR, subscriber side not built |
 | Signal advisory (Phase 3) | Not built |
 
 Phase 1 is functionally complete but **validated only against synthetic input** — the
@@ -63,6 +63,7 @@ python3 tests/check_tracking.py          # tracker, pure synthetic detections
 .venv/bin/python tests/check_video.py    # video pipeline (needs cv2, not the Hailo)
 .venv/bin/python tests/check_zones.py    # lane zones and demand measurement
 .venv/bin/python tests/check_motion_detector.py  # motion detector + main.py end to end
+.venv/bin/python tests/check_mqtt.py     # MQTT message, rate limit, last will (fake client)
 ```
 
 Plain asserts, no pytest (not installed), no camera or Hailo needed — they drive the

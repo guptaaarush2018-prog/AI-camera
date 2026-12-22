@@ -50,6 +50,9 @@ def parse_args():
     parser.add_argument("--no-track", action="store_true",
                         help="detect only; no IDs, speed or unique counts")
     parser.add_argument("--zones", help="lane zone config, e.g. config/int-04.json")
+    parser.add_argument("--mqtt-host", help="publish state to this MQTT broker "
+                        "(needs --zones and paho-mqtt; off by default)")
+    parser.add_argument("--mqtt-port", type=int, default=1883)
 
     source = parser.add_argument_group("video file input")
     source.add_argument("--video", help="read from a video file instead of the camera")
@@ -125,7 +128,7 @@ def main():
 
     pipeline, fps = build_pipeline(args, detector, processors)
 
-    monitor = None
+    monitor = publisher = client = None
     if args.zones:
         # Zones are drawn against one resolution and may be used at another.
         zone_map = ZoneMap.from_file(args.zones).scaled_to(pipeline.display_size)
@@ -141,6 +144,21 @@ def main():
         # Appended, so it runs after the tracker — it needs IDs to tell an
         # arrival from a vehicle it already counted, and speed to spot a queue.
         pipeline.processors.append(monitor)
+        if args.mqtt_host:
+            # Lazy, like the detectors: paho is not a dependency of the rest.
+            try:
+                import paho.mqtt.client as paho
+            except ImportError:
+                sys.exit("--mqtt-host needs paho-mqtt: .venv/bin/python -m pip install paho-mqtt")
+            from aicam.mqtt import MqttPublisher
+            client = paho.Client(getattr(paho, "CallbackAPIVersion", None).VERSION2) \
+                if hasattr(paho, "CallbackAPIVersion") else paho.Client()
+            # The publisher sets the last will, which must precede connect.
+            publisher = MqttPublisher(client, monitor)
+            client.connect(args.mqtt_host, args.mqtt_port)
+            client.loop_start()
+            publisher.start()
+            pipeline.processors.append(publisher)
         print(f"{len(zone_map)} zones from {args.zones}, approaches: "
               f"{', '.join(zone_map.approaches)}", file=sys.stderr)
         if tracker is None:
@@ -228,6 +246,9 @@ def main():
                 # Learned from what vehicles were observed to do, not assumed.
                 shares = ", ".join(f"{m} {s:.0%}" for m, s in split.items())
                 print(f"Turning split, approach {approach}: {shares}")
+    if publisher is not None:
+        publisher.stop()
+        client.loop_stop()
     print("Stopped.")
 
 
