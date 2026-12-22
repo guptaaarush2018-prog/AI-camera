@@ -47,6 +47,19 @@ class Homography:
         h = cfg["homography"]
         return cls.from_points([tuple(p) for p in h["pixels"]], [tuple(p) for p in h["metres"]])
 
+    def scaled(self, frame_size: tuple[int, int], display_size: tuple[int, int]) -> "Homography":
+        """The same mapping for a pipeline running at another resolution.
+
+        Reference pixels are clicked on a still of `frame_size`, like the zone
+        polygons; detections arrive in display pixels, so shrink them back to
+        the calibration frame before applying the matrix.
+        """
+        if tuple(frame_size) == tuple(display_size):
+            return self
+        fx = display_size[0] / frame_size[0]
+        fy = display_size[1] / frame_size[1]
+        return Homography(self.matrix @ np.diag([1 / fx, 1 / fy, 1.0]))
+
     def to_ground(self, pt: Point) -> Point:
         x, y, w = self.matrix @ np.array([pt[0], pt[1], 1.0])
         return float(x / w), float(y / w)

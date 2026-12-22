@@ -66,9 +66,10 @@ of travel and unique counts that do not double-count a briefly occluded object; 
 (4.3) assigning each vehicle to a movement by its ground-contact point; and per-lane queue
 length, PCU-weighted clearance time, arrival rate and observed turning split (6.3).
 
-Two honest qualifications. Distances and speeds are still in **pixels** — real units need
-the homography in 4.3, and the "stopped" threshold that separates a queue from moving
-traffic has to be retuned for every mounting until then. And none of it has been validated
+Two honest qualifications. Speeds are in metres per second only when the site config
+carries the four calibration points of 4.3; without them they fall back to pixels, and the
+"stopped" threshold that separates a queue from moving traffic (1 m/s by default) becomes a
+per-mounting pixel guess. And none of it has been validated
 against real traffic: the tests drive synthetic vehicles through synthetic lanes, which
 proves the arithmetic, not the perception.
 
@@ -205,9 +206,10 @@ arithmetic — what went in, minus what came out — which works when the middle
 is not visible at all.
 
 **Calibration.** A one-time homography from four points of known spacing on the road
-converts image coordinates into ground positions. Until that exists, speed is in pixels
-per second, which means nothing outside one specific mounting: a pixel near the horizon is
-worth ten metres and a pixel at the stop line ten centimetres.
+converts image coordinates into ground positions ([aicam/homography.py](aicam/homography.py),
+read from the site config). Without it, speed is in pixels per second, which means nothing
+outside one specific mounting: a pixel near the horizon is worth ten metres and a pixel at
+the stop line ten centimetres.
 
 **Node count.** The Pi 5 has two CSI ports, so one node drives two cameras; a four-approach
 junction is two nodes. Inference does not need 30 fps — 10 fps is ample for traffic, which

@@ -15,7 +15,12 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
+from typing import TYPE_CHECKING
+
 from aicam.detection import Detection, Frame
+
+if TYPE_CHECKING:  # numpy-backed; the tracker itself runs without it
+    from aicam.homography import Homography
 
 # Compass points at 45 degree intervals, starting at "up the screen" and going
 # clockwise. Screen-relative, not geographic: mounting decides what "N" means.
@@ -96,16 +101,22 @@ class Track:
         ox, oy = round(vx * dt), round(vy * dt)
         self.box = (x0 + ox, y0 + oy, x1 + ox, y1 + oy)
 
-    def speed(self, window: float = 0.5) -> float:
-        """Pixels per second, averaged over the last `window` seconds.
+    def speed(self, window: float = 0.5, homography: "Homography | None" = None) -> float:
+        """Speed averaged over the last `window` seconds.
 
-        Pixels, not metres: converting needs a homography from the camera's
-        mounting geometry, which is a calibration step this doesn't assume.
+        Metres per second when given a homography, pixels per second without
+        one. Pixels mean nothing across mountings (a pixel near the horizon is
+        metres, one at the stop line centimetres), so only the metric figure
+        should ever leave the codebase. The history holds ground-contact
+        points, which is what the road-plane mapping needs.
         """
         dx, dy, dt = self._displacement(window)
         if dt <= 0:
             return 0.0
-        return math.hypot(dx, dy) / dt
+        if homography is None:
+            return math.hypot(dx, dy) / dt
+        x1, y1 = self.history[-1][1]
+        return homography.distance_m((x1 - dx, y1 - dy), (x1, y1)) / dt
 
     def heading(self, window: float = 0.5, min_travel: float = 8.0) -> str | None:
         """Compass direction of travel, or None if the object is basically still.
@@ -135,13 +146,18 @@ class Tracker:
         iou_threshold: float = 0.3,
         max_misses: int = 15,
         min_hits: int = 3,
+        homography: "Homography | None" = None,
     ):
         """
         `max_misses` is how many frames a track survives unmatched — at 30 fps,
         15 frames is half a second of occlusion behind a passing van.
         `min_hits` is how many frames it must be seen in before it counts, which
         is what keeps a single-frame false positive out of the totals.
+        `homography`, if given, makes `extra["speed"]` metres per second;
+        `extra["speed_unit"]` says which unit it is either way. Association and
+        coasting stay in pixels, since that is where the boxes live.
         """
+        self.homography = homography
         self.iou_threshold = iou_threshold
         self.max_misses = max_misses
         self.min_hits = min_hits
@@ -237,12 +253,12 @@ class Tracker:
         self._annotate(det, track)
         return track
 
-    @staticmethod
-    def _annotate(det: Detection, track: Track) -> None:
+    def _annotate(self, det: Detection, track: Track) -> None:
         det.extra["track_id"] = track.id
         # Lets later stages honour min_hits instead of trusting every blip.
         det.extra["confirmed"] = track.confirmed
-        det.extra["speed"] = track.speed()
+        det.extra["speed"] = track.speed(homography=self.homography)
+        det.extra["speed_unit"] = "px/s" if self.homography is None else "m/s"
         heading = track.heading()
         if heading:
             det.extra["heading"] = heading

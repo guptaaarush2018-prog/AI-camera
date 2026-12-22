@@ -15,8 +15,8 @@ of truth for intent. This file covers how to work in the repo.
 | Tracking | Built — IDs, speed, heading, unique counts ([aicam/tracking.py](aicam/tracking.py)) |
 | Video file input | Built — [aicam/video.py](aicam/video.py), makes detection repeatable |
 | Lane zones | Built — [aicam/zones.py](aicam/zones.py) + [tools/draw_zones.py](tools/draw_zones.py) |
-| Queue / arrival rate / turning split | Built — [aicam/demand.py](aicam/demand.py), **in pixel units** |
-| Homography (real units) | **Not built** — the next real gap |
+| Queue / arrival rate / turning split | Built — [aicam/demand.py](aicam/demand.py) |
+| Homography (real units) | Built — [aicam/homography.py](aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
 | MQTT / coordination (Phase 2) | Not built |
 | Signal advisory (Phase 3) | Not built |
 
@@ -55,6 +55,7 @@ like a hang.
 ```bash
 python3 tests/check_tracking.py          # tracker, pure synthetic detections
 .venv/bin/python tests/check_homography.py  # pixel-to-metre mapping
+.venv/bin/python tests/check_speed.py    # m/s speeds and the metric "stopped" test
 .venv/bin/python tests/check_video.py    # video pipeline (needs cv2, not the Hailo)
 .venv/bin/python tests/check_zones.py    # lane zones and demand measurement
 ```
@@ -146,9 +147,10 @@ build** — a HEF compiled for the full Hailo-8 will not load on the 8L. Keep
   `RGB888` lores stream is documented as blue, green, red in memory. They agree, but
   neither is necessarily what the model wants — worth measuring whether swapping
   channels raises confidence scores.
-- **Pixels are not metres.** Speed is px/s and means nothing across camera mountings.
-  Real units need a one-time homography, which does not exist yet. Do not report px/s
-  to anyone outside the codebase as though it were a speed.
+- **Pixels are not metres.** Without a `"homography"` block in the site config, speed
+  is px/s and means nothing across camera mountings. Check `extra["speed_unit"]`
+  before using `extra["speed"]`, and never report px/s outside the codebase as a speed.
+  Tracking and coasting stay in pixels; only the reported speed is converted.
 - **Use the ground-contact point for anything spatial.** `Detection.ground` (bottom-centre)
   is where the vehicle touches the road; `Detection.center` floats around its windscreen
   and drifts across lane boundaries at an angle. Tracking and zone assignment both use

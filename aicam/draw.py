@@ -34,7 +34,10 @@ def draw_detections(frame: np.ndarray, detections: list[Detection]) -> None:
         if "track_id" in det.extra:
             caption = f"#{det.extra['track_id']} " + caption
         if det.extra.get("speed"):
-            caption += f" {det.extra['speed']:.0f}px/s"
+            if det.extra.get("speed_unit") == "m/s":
+                caption += f" {det.extra['speed'] * 3.6:.0f}km/h"
+            else:
+                caption += f" {det.extra['speed']:.0f}px/s"
         if "heading" in det.extra:
             caption += f" {det.extra['heading']}"
         if "zone" in det.extra:

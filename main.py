@@ -14,6 +14,7 @@ import json
 import signal
 import sys
 import time
+from pathlib import Path
 
 import cv2
 
@@ -24,6 +25,7 @@ from aicam.detectors.hailo_detector import (
 )
 from aicam.demand import DemandMonitor
 from aicam.draw import draw_detections, draw_zones
+from aicam.homography import Homography
 from aicam.pipeline import CameraPipeline
 from aicam.tracking import Tracker
 from aicam.video import VideoPipeline
@@ -112,6 +114,14 @@ def main():
     if args.zones:
         # Zones are drawn against one resolution and may be used at another.
         zone_map = ZoneMap.from_file(args.zones).scaled_to(pipeline.display_size)
+        # The same config may carry the four calibration points; with them,
+        # speeds become m/s and the "stopped" test uses a metric threshold.
+        cfg = json.loads(Path(args.zones).read_text())
+        if tracker is not None and "homography" in cfg:
+            frame_size = tuple(cfg.get("frame_size", (1280, 720)))
+            tracker.homography = Homography.from_config(cfg).scaled(
+                frame_size, pipeline.display_size)
+            print("homography loaded: speeds in m/s", file=sys.stderr)
         monitor = DemandMonitor(zone_map)
         # Appended, so it runs after the tracker — it needs IDs to tell an
         # arrival from a vehicle it already counted, and speed to spot a queue.

@@ -18,10 +18,15 @@ from aicam.zones import Zone, ZoneMap
 SATURATION_HEADWAY = 2.0
 STARTUP_LOST_TIME = 2.0
 
-# Below this many pixels per second an object counts as stopped. Pixels are a
-# stand-in until a homography exists (ARCHITECTURE.md 4.3): the honest unit is
-# metres per second, and this threshold has to be retuned per mounting.
+# Below these speeds an object counts as stopped, keyed by the unit the tracker
+# reports in `extra["speed_unit"]`. 1 m/s (3.6 km/h) is walking pace: a car
+# creeping up a queue is still queued, and detector jitter on a parked box at
+# 10-50 m stays well under it. Our choice, not a standard; retune on footage.
+# The pixel figure is only a fallback for an uncalibrated camera and has to be
+# retuned per mounting (ARCHITECTURE.md 4.3).
+STOPPED_BELOW_M_S = 1.0
 STOPPED_BELOW_PX_S = 15.0
+STOPPED_BELOW = {"m/s": STOPPED_BELOW_M_S, "px/s": STOPPED_BELOW_PX_S}
 
 RATE_WINDOW_S = 60.0
 
@@ -61,11 +66,14 @@ class DemandMonitor:
     def __init__(
         self,
         zones: ZoneMap,
-        stopped_below: float = STOPPED_BELOW_PX_S,
+        stopped_below: dict[str, float] | None = None,
         window: float = RATE_WINDOW_S,
     ):
+        """`stopped_below` overrides the per-unit thresholds above, e.g.
+        `{"m/s": 0.5}`. The unit comes from each detection, so a monitor can
+        never compare metres with a pixel threshold by mistake."""
         self.zones = zones
-        self.stopped_below = stopped_below
+        self.stopped_below = {**STOPPED_BELOW, **(stopped_below or {})}
         self.window = window
 
         self.demand = {z.name: ZoneDemand(z) for z in zones.zones}
@@ -127,7 +135,8 @@ class DemandMonitor:
                     d.total += 1
                     d.arrivals.append(timestamp)
 
-            if det.extra.get("speed", 0.0) < self.stopped_below:
+            unit = det.extra.get("speed_unit", "px/s")
+            if det.extra.get("speed", 0.0) < self.stopped_below[unit]:
                 d.queue += 1
                 d.queue_pcu += self.zones.pcu_for(det.label)
 
