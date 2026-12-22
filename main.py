@@ -22,6 +22,7 @@ import cv2
 # Only the defaults: the detector classes are imported in make_detector, so
 # that picking one never imports another's hardware library.
 from aicam.detectors.hailo_detector import DEFAULT_LABELS, DEFAULT_MODEL
+from aicam.advisory_log import DEFAULT_EVERY_S, make_advisory_logger
 from aicam.demand import DemandMonitor, load_spillback
 from aicam.draw import draw_detections, draw_zones
 from aicam.homography import Homography
@@ -53,6 +54,11 @@ def parse_args():
     parser.add_argument("--mqtt-host", help="publish state to this MQTT broker "
                         "(needs --zones and paho-mqtt; off by default)")
     parser.add_argument("--mqtt-port", type=int, default=1883)
+    parser.add_argument("--advise-every", type=float, default=DEFAULT_EVERY_S,
+                        metavar="SECONDS",
+                        help="log a recommended green split to stderr this often "
+                             "(needs --zones with a 'timing' section; 0 = off). "
+                             f"Log only: never drives a signal. Default {DEFAULT_EVERY_S:g}")
 
     source = parser.add_argument_group("video file input")
     source.add_argument("--video", help="read from a video file instead of the camera")
@@ -169,6 +175,13 @@ def main():
             client.loop_start()
             publisher.start()
             pipeline.processors.append(publisher)
+        # After the monitor, which it reads. Log only: it has no output but stderr.
+        advisor = make_advisory_logger(cfg, monitor, list(zone_map.approaches),
+                                       args.advise_every)
+        if advisor is not None:
+            pipeline.processors.append(advisor)
+            print(f"advisory logging on, every {args.advise_every:g}s of source time "
+                  "(log only, drives no signal)", file=sys.stderr)
         print(f"{len(zone_map)} zones from {args.zones}, approaches: "
               f"{', '.join(zone_map.approaches)}", file=sys.stderr)
         if tracker is None:

@@ -20,6 +20,7 @@ of truth for intent. This file covers how to work in the repo.
 | Homography (real units) | Built — [aicam/homography.py](aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
 | MQTT state publisher (Phase 2) | Built, fake-client tests only — [aicam/mqtt.py](aicam/mqtt.py), [docs/mqtt-schema.md](docs/mqtt-schema.md); per-approach `d` (delay) and `m` (queue metres) are in the state; `--mqtt-host` is off by default, not run against a broker. Signing, CBOR not built |
 | MQTT subscriber (Phase 2) | Built, fake-client tests only — [aicam/neighbours.py](aicam/neighbours.py): validation, 3 s stale timeout, fault/offline handling, expected arrivals per approach. Link config loads from the site JSON `neighbours` section (`load_links`). Not wired into `main.py` (no consumer until Phase 3) |
+| Advisory log (Phase 3) | Built, fake-monitor tests and one synthetic-video run — [aicam/advisory_log.py](aicam/advisory_log.py): `AdvisoryLogger` processor, appended after `DemandMonitor` in `main.py` when the `--zones` config has a `timing` section. Every `--advise-every` seconds of source time (default 10, 0 = off) it prints one `advice t=… local cycle …: e …s, n …s (reason)` line to stderr; spillback limits come from the config. **Log only**: it has no output but stderr and drives no signal. Neighbour arrivals not wired, so always `local` |
 | Signal advisory (Phase 3) | Stub built, synthetic tests only — [aicam/advisory.py](aicam/advisory.py): `advise()` splits a cycle's green across approaches from clearance time + arrival rate, raised by fresh neighbour expected arrivals (`source="coordinated"`), else `source="local"`. Clamped to min/max green, sums to cycle minus intergreen. Each need is weighted by `1 + delay_s / 60` from `DemandMonitor.delay()` (vehicle-seconds waited by the current queue), so zero delay gives the unweighted split. Spillback override: an approach whose `queue_m` (`DemandMonitor.queue_m()`, stop line to farthest stopped vehicle in metres; needs the homography and a `spillback` stop line in the site config) reaches 0.8 of its `spillback_m` limit is served first, up to max green while others keep their min; several split by storage fill. Not wired into `main.py`. Timing (cycle, intergreen, per-approach min/max green) loads from the optional `timing` section of the site JSON via `load_timing()`; no section means callers pass the values to `advise()` themselves |
 
 Phase 1 is functionally complete but **validated only against synthetic input** — the
@@ -43,6 +44,7 @@ traffic footage. Keep `ARCHITECTURE.md` in sync when a piece actually lands.
 # With lane zones: per-lane queues, arrival rates and turning splits
 python3 tools/draw_zones.py --video clip.mp4 --out config/int-04.json --site INT-04
 .venv/bin/python main.py --video clip.mp4 --zones config/int-04.json
+# With a "timing" section in the config it also logs a green split every 10 s (--advise-every)
 ```
 
 Prefer `.avi` for `--save`: it uses MJPG, which every OpenCV build has. `.mp4`
@@ -69,6 +71,7 @@ python3 tests/check_tracking.py          # tracker, pure synthetic detections
 .venv/bin/python tests/check_links_config.py  # neighbour links in the site config
 .venv/bin/python tests/check_advisory.py  # Phase 3 green split: local, platoon, stale, delay, spillback, clamps
 .venv/bin/python tests/check_timing_config.py  # timing section: load, reject bad input, advise() from it
+.venv/bin/python tests/check_advisory_log.py  # log-only advisory: interval, line format, off switches
 ```
 
 Plain asserts, no pytest (not installed), no camera or Hailo needed — they drive the
@@ -92,6 +95,7 @@ aicam/demand.py              DemandMonitor: queue, arrival rate, turning split
 aicam/mqtt.py                MQTT state publisher (Processor)
 aicam/neighbours.py          MQTT subscriber: neighbours' state -> expected arrivals
 aicam/advisory.py            Phase 3 advice: demand + neighbours -> green split (no safety logic)
+aicam/advisory_log.py        Processor that logs advise() to stderr every N s (log only)
 aicam/draw.py                Preview overlay
 config/*.json                Per-site zone configs (not code — re-striping is an edit)
 tools/draw_zones.py          Commissioning: click zones onto a still, write a config
