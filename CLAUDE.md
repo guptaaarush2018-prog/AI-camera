@@ -16,6 +16,7 @@ of truth for intent. This file covers how to work in the repo.
 | Video file input | Built — [aicam/video.py](aicam/video.py), makes detection repeatable |
 | Lane zones | Built — [aicam/zones.py](aicam/zones.py) + [tools/draw_zones.py](tools/draw_zones.py) |
 | Queue / arrival rate / turning split | Built — [aicam/demand.py](aicam/demand.py) |
+| Mac stand-in detector | Built — `--detector motion`, OpenCV MOG2 background subtraction ([aicam/detectors/motion_detector.py](aicam/detectors/motion_detector.py)); every moving blob is a "car" |
 | Homography (real units) | Built — [aicam/homography.py](aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
 | MQTT / coordination (Phase 2) | Not built |
 | Signal advisory (Phase 3) | Not built |
@@ -34,6 +35,9 @@ traffic footage. Keep `ARCHITECTURE.md` in sync when a piece actually lands.
 # From a file instead of the camera — repeatable, and the basis of the demand study
 .venv/bin/python main.py --video clip.mp4 --realtime
 .venv/bin/python -u main.py --video clip.mp4 --headless --save out.avi
+
+# Off the Pi (Mac): the motion detector stands in for the Hailo
+.venv/bin/python -u main.py --video clip.mp4 --detector motion --headless --zones config/int-04.json
 
 # With lane zones: per-lane queues, arrival rates and turning splits
 python3 tools/draw_zones.py --video clip.mp4 --out config/int-04.json --site INT-04
@@ -58,6 +62,7 @@ python3 tests/check_tracking.py          # tracker, pure synthetic detections
 .venv/bin/python tests/check_speed.py    # m/s speeds and the metric "stopped" test
 .venv/bin/python tests/check_video.py    # video pipeline (needs cv2, not the Hailo)
 .venv/bin/python tests/check_zones.py    # lane zones and demand measurement
+.venv/bin/python tests/check_motion_detector.py  # motion detector + main.py end to end
 ```
 
 Plain asserts, no pytest (not installed), no camera or Hailo needed — they drive the
@@ -74,6 +79,7 @@ aicam/pipeline.py            FramePipeline base + CameraPipeline (Picamera2)
 aicam/video.py               VideoPipeline — same Frames, read from a file
 aicam/detectors/base.py      Detector interface — swap Hailo for anything else here
 aicam/detectors/hailo_*.py   Hailo-8L via Picamera2's HailoRT wrapper
+aicam/detectors/motion_detector.py  CPU stand-in: MOG2 blobs, no model, runs on a Mac
 aicam/tracking.py            Tracker: detections -> persistent objects
 aicam/zones.py               Lane zones: pixels -> approach + movement
 aicam/demand.py              DemandMonitor: queue, arrival rate, turning split
@@ -164,6 +170,12 @@ build** — a HEF compiled for the full Hailo-8 will not load on the 8L. Keep
 - **Objects moving faster than their own box height break association.** IoU matching
   needs consecutive boxes to overlap. Real traffic at 30 fps moves a few pixels per
   frame, so this only bites in synthetic tests — write them with realistic motion.
+- **Detector imports are lazy.** `main.py` imports a detector class only inside
+  `make_detector`, and `HailoDetector` imports picamera2 inside `__init__`. A
+  module-level import would make the Mac fail before `--detector motion` is read.
+- **The motion detector is a smoke test, not a sensor.** No classes, merged blobs
+  in dense traffic, and a car stopped longer than `history` frames (~30 s) fades
+  into the background, so queue lengths from it are not measurements.
 - **Pi 5 has two CSI ports.** A four-approach junction needs two Pis, or IP cameras.
 - **The Hailo does not need 30 fps.** 10 fps is ample for traffic and leaves headroom
   for more streams per accelerator.
