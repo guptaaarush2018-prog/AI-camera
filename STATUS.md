@@ -12,7 +12,7 @@ Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a
 ## Tests (run 2026-12-22, on the Mac, system `python3`)
 - `tests/check_tracking.py`: passed (all 7 checks).
 - `tests/check_zones.py`: passed (all 12 checks).
-- `tests/check_video.py`: could not run. This Mac has no `cv2`, and there is no `.venv` here (the project's venv is meant for the Pi).
+- `tests/check_video.py`: now passes on the Mac (2026-12-22), see "Mac venv" below.
 
 ## How to run
 On the Pi, with `.venv/bin/python`: `main.py` (preview), `main.py --headless`, `main.py --video clip.mp4 --zones config/int-04.json`. Zones are drawn with `python3 tools/draw_zones.py --video clip.mp4 --out config/int-04.json`. Full list in `CLAUDE.md`.
@@ -22,7 +22,8 @@ On the Pi, with `.venv/bin/python`: `main.py` (preview), `main.py --headless`, `
 - Real fps, the yolov8m upgrade (`--model`), and the two-stream resolution setup. None of this has run on the Pi.
 
 ## Mac-only work (not built)
-- Install `opencv-python` in a Mac venv; this unlocks `check_video.py`, `tools/draw_zones.py` and `aicam/draw.py`.
+- DONE: Mac venv. `uv venv .venv && uv pip install --python .venv/bin/python opencv-python` (opencv only; `pyproject.toml` untouched because picamera2 won't install on a Mac). `check_tracking`, `check_video`, `check_zones` and `check_homography` all pass with `.venv/bin/python`. `aicam/pipeline.py` now guards its picamera2/libcamera imports so `VideoPipeline` loads off the Pi; `CameraPipeline` raises a clear error there. `draw_zones.py` and `draw.py` import fine but were not run interactively.
+- DONE: homography. `aicam/homography.py` (4 points to metres, `to_ground`, `to_pixel`, `distance_m`, `from_config`), `tests/check_homography.py`, example points in `config/int-04.example.json`. Not yet wired into `DemandMonitor`, so demand is still in pixel units.
 - Run tracking, zones and demand on saved video or frames via `VideoPipeline`. Only the detector is missing. A CPU or Apple-silicon YOLO could implement the `Detector` interface in `aicam/detectors/base.py` as a stand-in.
 - Build the homography (pixels to metres) from a still image with four reference points. It is pure geometry and needs no Pi.
 - MQTT message schema and publisher, tested against a local broker, plus a stub for the signal advisory.

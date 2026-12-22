@@ -5,8 +5,13 @@ from abc import ABC, abstractmethod
 from typing import Callable, Iterator
 
 import numpy as np
-from libcamera import Transform
-from picamera2 import Picamera2
+# Pi-only packages. Guarded so FramePipeline/Processor (and VideoPipeline, which
+# imports them) work on a Mac or CI box; only CameraPipeline needs the real ones.
+try:
+    from libcamera import Transform
+    from picamera2 import Picamera2
+except ImportError:  # not on the Pi
+    Transform = Picamera2 = None
 
 from aicam.detection import Frame
 from aicam.detectors.base import Detector
@@ -76,6 +81,8 @@ class CameraPipeline(FramePipeline):
         display_size: tuple[int, int] = (1280, 720),
         processors: list[Processor] | None = None,
     ):
+        if Picamera2 is None:
+            raise RuntimeError("CameraPipeline needs picamera2/libcamera (Pi only); use VideoPipeline")
         super().__init__(detector, display_size, processors)
 
         model_w, model_h = detector.input_size

@@ -54,6 +54,7 @@ like a hang.
 
 ```bash
 python3 tests/check_tracking.py          # tracker, pure synthetic detections
+.venv/bin/python tests/check_homography.py  # pixel-to-metre mapping
 .venv/bin/python tests/check_video.py    # video pipeline (needs cv2, not the Hailo)
 .venv/bin/python tests/check_zones.py    # lane zones and demand measurement
 ```

@@ -9,6 +9,11 @@
     "bus": 2.0,
     "truck": 2.0
   },
+  "homography": {
+    "_comment": "Example only. Four road-plane points as pixels, and the same four surveyed in metres (x right, y away from camera), same order.",
+    "pixels": [[500, 300], [780, 300], [1000, 700], [300, 700]],
+    "metres": [[0, 10], [3.5, 10], [3.5, 0], [0, 0]]
+  },
   "zones": [
     {
       "name": "eb-left",
