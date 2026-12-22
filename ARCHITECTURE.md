@@ -88,8 +88,11 @@ rate into a recommended green split for one cycle. A fresh neighbour forecast ra
 approach's rate when it is higher than the local one (`source="coordinated"`); with no links,
 or data older than the 3 s timeout, it gives the local split (`source="local"`), as section 8
 requires. Min and max green and the intergreen time are inputs from the safety layer, which
-still enforces them. It is not wired to anything, and it does not yet use accumulated delay
-(6.3), which should decide *who* gets green.
+still enforces them. Accumulated delay (6.3) now weights each approach's need by
+`1 + delay / 60 vehicle-seconds`: `DemandMonitor.delay()` sums how long each vehicle in the
+current queue has been stopped, and the sum falls to zero as the queue discharges, so the
+monitor needs no signal state. It is not wired to anything, and the queue-length override
+is not built.
 
 ---
 

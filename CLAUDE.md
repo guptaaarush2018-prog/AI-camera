@@ -20,7 +20,7 @@ of truth for intent. This file covers how to work in the repo.
 | Homography (real units) | Built — [aicam/homography.py](aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
 | MQTT state publisher (Phase 2) | Built, fake-client tests only — [aicam/mqtt.py](aicam/mqtt.py), [docs/mqtt-schema.md](docs/mqtt-schema.md); `--mqtt-host` is off by default, not run against a broker. Signing, CBOR not built |
 | MQTT subscriber (Phase 2) | Built, fake-client tests only — [aicam/neighbours.py](aicam/neighbours.py): validation, 3 s stale timeout, fault/offline handling, expected arrivals per approach. Link config loads from the site JSON `neighbours` section (`load_links`). Not wired into `main.py` (no consumer until Phase 3) |
-| Signal advisory (Phase 3) | Stub built, synthetic tests only — [aicam/advisory.py](aicam/advisory.py): `advise()` splits a cycle's green across approaches from clearance time + arrival rate, raised by fresh neighbour expected arrivals (`source="coordinated"`), else `source="local"`. Clamped to min/max green, sums to cycle minus intergreen. Not wired into `main.py`; no accumulated-delay term yet |
+| Signal advisory (Phase 3) | Stub built, synthetic tests only — [aicam/advisory.py](aicam/advisory.py): `advise()` splits a cycle's green across approaches from clearance time + arrival rate, raised by fresh neighbour expected arrivals (`source="coordinated"`), else `source="local"`. Clamped to min/max green, sums to cycle minus intergreen. Each need is weighted by `1 + delay_s / 60` from `DemandMonitor.delay()` (vehicle-seconds waited by the current queue), so zero delay gives the unweighted split. Not wired into `main.py` |
 
 Phase 1 is functionally complete but **validated only against synthetic input** — the
 tests prove the arithmetic, not the perception. Nothing has been checked against real
@@ -62,12 +62,12 @@ python3 tests/check_tracking.py          # tracker, pure synthetic detections
 .venv/bin/python tests/check_homography.py  # pixel-to-metre mapping
 .venv/bin/python tests/check_speed.py    # m/s speeds and the metric "stopped" test
 .venv/bin/python tests/check_video.py    # video pipeline (needs cv2, not the Hailo)
-.venv/bin/python tests/check_zones.py    # lane zones and demand measurement
+.venv/bin/python tests/check_zones.py    # lane zones, demand and accumulated delay
 .venv/bin/python tests/check_motion_detector.py  # motion detector + main.py end to end
 .venv/bin/python tests/check_mqtt.py     # MQTT message, rate limit, last will (fake client)
 .venv/bin/python tests/check_mqtt_subscriber.py  # neighbour state: parse, stale, seq, offline
 .venv/bin/python tests/check_links_config.py  # neighbour links in the site config
-.venv/bin/python tests/check_advisory.py  # Phase 3 green split: local, platoon, stale, clamps
+.venv/bin/python tests/check_advisory.py  # Phase 3 green split: local, platoon, stale, delay, clamps
 ```
 
 Plain asserts, no pytest (not installed), no camera or Hailo needed — they drive the
