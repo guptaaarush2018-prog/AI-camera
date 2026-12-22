@@ -15,12 +15,12 @@ of truth for intent. This file covers how to work in the repo.
 | Tracking | Built — IDs, speed, heading, unique counts ([aicam/tracking.py](aicam/tracking.py)) |
 | Video file input | Built — [aicam/video.py](aicam/video.py), makes detection repeatable |
 | Lane zones | Built — [aicam/zones.py](aicam/zones.py) + [tools/draw_zones.py](tools/draw_zones.py) |
-| Queue / arrival rate / turning split | Built — [aicam/demand.py](aicam/demand.py) |
+| Queue / arrival rate / turning split | Built — [aicam/demand.py](aicam/demand.py); the snapshot also carries per-approach `delay_s` and `queue_m` |
 | Mac stand-in detector | Built — `--detector motion`, OpenCV MOG2 background subtraction ([aicam/detectors/motion_detector.py](aicam/detectors/motion_detector.py)); every moving blob is a "car" |
 | Homography (real units) | Built — [aicam/homography.py](aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
-| MQTT state publisher (Phase 2) | Built, fake-client tests only — [aicam/mqtt.py](aicam/mqtt.py), [docs/mqtt-schema.md](docs/mqtt-schema.md); `--mqtt-host` is off by default, not run against a broker. Signing, CBOR not built |
+| MQTT state publisher (Phase 2) | Built, fake-client tests only — [aicam/mqtt.py](aicam/mqtt.py), [docs/mqtt-schema.md](docs/mqtt-schema.md); per-approach `d` (delay) and `m` (queue metres) are in the state; `--mqtt-host` is off by default, not run against a broker. Signing, CBOR not built |
 | MQTT subscriber (Phase 2) | Built, fake-client tests only — [aicam/neighbours.py](aicam/neighbours.py): validation, 3 s stale timeout, fault/offline handling, expected arrivals per approach. Link config loads from the site JSON `neighbours` section (`load_links`). Not wired into `main.py` (no consumer until Phase 3) |
-| Signal advisory (Phase 3) | Stub built, synthetic tests only — [aicam/advisory.py](aicam/advisory.py): `advise()` splits a cycle's green across approaches from clearance time + arrival rate, raised by fresh neighbour expected arrivals (`source="coordinated"`), else `source="local"`. Clamped to min/max green, sums to cycle minus intergreen. Each need is weighted by `1 + delay_s / 60` from `DemandMonitor.delay()` (vehicle-seconds waited by the current queue), so zero delay gives the unweighted split. Spillback override: an approach whose `queue_m` (`DemandMonitor.queue_m()`, stop line to farthest stopped vehicle in metres; needs the homography and a `spillback` stop line in the site config) reaches 0.8 of its `spillback_m` limit is served first, up to max green while others keep their min; several split by storage fill. Not wired into `main.py` |
+| Signal advisory (Phase 3) | Stub built, synthetic tests only — [aicam/advisory.py](aicam/advisory.py): `advise()` splits a cycle's green across approaches from clearance time + arrival rate, raised by fresh neighbour expected arrivals (`source="coordinated"`), else `source="local"`. Clamped to min/max green, sums to cycle minus intergreen. Each need is weighted by `1 + delay_s / 60` from `DemandMonitor.delay()` (vehicle-seconds waited by the current queue), so zero delay gives the unweighted split. Spillback override: an approach whose `queue_m` (`DemandMonitor.queue_m()`, stop line to farthest stopped vehicle in metres; needs the homography and a `spillback` stop line in the site config) reaches 0.8 of its `spillback_m` limit is served first, up to max green while others keep their min; several split by storage fill. Not wired into `main.py`. Timing (cycle, intergreen, per-approach min/max green) loads from the optional `timing` section of the site JSON via `load_timing()`; no section means callers pass the values to `advise()` themselves |
 
 Phase 1 is functionally complete but **validated only against synthetic input** — the
 tests prove the arithmetic, not the perception. Nothing has been checked against real
@@ -68,6 +68,7 @@ python3 tests/check_tracking.py          # tracker, pure synthetic detections
 .venv/bin/python tests/check_mqtt_subscriber.py  # neighbour state: parse, stale, seq, offline
 .venv/bin/python tests/check_links_config.py  # neighbour links in the site config
 .venv/bin/python tests/check_advisory.py  # Phase 3 green split: local, platoon, stale, delay, spillback, clamps
+.venv/bin/python tests/check_timing_config.py  # timing section: load, reject bad input, advise() from it
 ```
 
 Plain asserts, no pytest (not installed), no camera or Hailo needed — they drive the
