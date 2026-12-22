@@ -83,6 +83,14 @@ in roughly forty seconds. Nothing is controlled yet.
 Nodes advise their signal controllers. Green time follows real demand, and coordinated nodes
 open a green wave ahead of a detected platoon.
 
+A first piece exists: `aicam/advisory.py` turns each approach's clearance time and arrival
+rate into a recommended green split for one cycle. A fresh neighbour forecast raises an
+approach's rate when it is higher than the local one (`source="coordinated"`); with no links,
+or data older than the 3 s timeout, it gives the local split (`source="local"`), as section 8
+requires. Min and max green and the intergreen time are inputs from the safety layer, which
+still enforces them. It is not wired to anything, and it does not yet use accumulated delay
+(6.3), which should decide *who* gets green.
+
 ---
 
 ## 4. Architecture

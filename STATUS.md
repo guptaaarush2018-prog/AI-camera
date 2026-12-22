@@ -5,7 +5,7 @@ Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a
 ## What works
 - Detection (Hailo, stock YOLOv8s), tracking, video-file input, lane zones, and demand measurement (queue, arrival rate, turning split) are built.
 - Speeds are in m/s when the zone config has a `"homography"` block (four pixel points and their positions in metres): the tracker converts, and `DemandMonitor` counts a vehicle as queued below 1 m/s. Without the block it falls back to px/s and the old 15 px/s threshold. `extra["speed_unit"]` says which.
-- MQTT state publisher built (`aicam/mqtt.py`, schema in `docs/mqtt-schema.md`), checked with a fake client only; never run against a broker or paho. Subscriber side built too (`aicam/neighbours.py`), same fake-client testing, not wired into `main.py`. Not built: signing, CBOR, signal advisory.
+- MQTT state publisher built (`aicam/mqtt.py`, schema in `docs/mqtt-schema.md`), checked with a fake client only; never run against a broker or paho. Subscriber side built too (`aicam/neighbours.py`), same fake-client testing, not wired into `main.py`. Not built: signing, CBOR. Signal advisory is a stub (`aicam/advisory.py`), not wired in.
 - Everything is validated only on synthetic input, not real traffic footage.
 - `index.html` is the pitch site and adaptive-vs-fixed simulation.
 
@@ -14,6 +14,7 @@ Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a
 - `tests/check_zones.py`: passed (all 12 checks).
 - `tests/check_video.py`: now passes on the Mac (2026-12-22), see "Mac venv" below.
 - All five `tests/check_*.py` pass with `.venv/bin/python` (2026-12-22, after metric speeds).
+- All ten `tests/check_*.py` pass with `.venv/bin/python` (2026-12-22, after the advisory stub).
 - All eight `tests/check_*.py` pass with `.venv/bin/python` (2026-12-22, after the MQTT subscriber).
 - All six `tests/check_*.py` pass with `.venv/bin/python` (2026-12-22, after the motion detector), including `check_motion_detector.py`, which runs `main.py --detector motion` end to end.
 
@@ -34,6 +35,7 @@ On the Pi, with `.venv/bin/python`: `main.py` (preview), `main.py --headless`, `
 - DONE (2026-12-22): MQTT schema and publisher with fake-client tests (`tests/check_mqtt.py`). Still open: run against a real broker, signing, and a stub for the signal advisory.
 - DONE (2026-12-22): MQTT subscriber, `aicam/neighbours.py` + `tests/check_mqtt_subscriber.py`. `parse_message` (never raises, same sanity bounds), `NeighbourState` (newest by seq or t, 3 s stale timeout, fault/offline unavailable), `expected_arrivals` (sum of share x neighbour arrival rate over configured links; approaches with no fresh link left out), `MqttSubscriber` (injected client). The 3 s timeout is our choice. Not wired into `main.py`: nothing consumes it until the Phase 3 advisory; 
 - DONE (2026-12-22): neighbour link config. Optional `neighbours` section in the site JSON (`timeout_s`, `links` with `from_node`, `from_approach`, `to_approach`, `share`), `load_links` / `load_timeout` in `aicam/neighbours.py`, validated (share in [0,1], to_approach has a zone, no duplicates, shares per neighbour approach <= 1, not from self). Example in `config/int-04.example.json`, `tests/check_links_config.py`, documented in `docs/mqtt-schema.md`. Decision: the section is optional and errors raise, never skip. Still not wired into `main.py`.
+- DONE (2026-12-22): Phase 3 advisory stub, `aicam/advisory.py` + `tests/check_advisory.py`. `advise(demand, limits, cycle_s, intergreen_s=, neighbour_arrivals=, neighbours_at=, now=)` returns green seconds per approach, a `source` ("coordinated" or "local") and a reason. Need per approach = clearance seconds + arrivals in one cycle x 2 s headway; split in proportion, clamped to min/max green with the remainder shared out, total exact to 0.1 s. Decisions: a neighbour rate replaces the local one only when larger (max, not sum, so a platoon is not counted twice when it arrives); stale data (older than 3 s by the timestamps passed in) or no links gives the local split; infeasible limits and unknown approaches raise instead of guessing. Pure, no I/O or clock. Not wired into `main.py`. Not built: the accumulated-delay term from ARCHITECTURE 6.3, the queue-length override, and anything that talks to a controller.
 - Run real traffic footage through the pipeline to check the perception. This is the biggest open gap.
 - A webcam can stand in for the camera, but this session did not use it.
 
