@@ -3,7 +3,7 @@
 Wires `advise()` into the per-frame pipeline without giving it anywhere to
 send its answer except a log line. Nothing here talks to a controller; the
 safety layer and signal hardware are out of reach by construction
-(CLAUDE.md, "The constraint that outranks everything"). It exists so the
+(docs/development.md, "The constraint that outranks everything"). It exists so the
 advice can be watched against real footage before anyone considers acting on it.
 
 Neighbour input comes in through `arrivals`, a callable returning expected
@@ -29,7 +29,7 @@ class AdvisoryLogger:
     """Processor: every `every_s` seconds of source time, log one recommendation.
 
     Uses the frame's timestamp, not the wall clock, so a video run logs at the
-    same points in the footage however fast it decodes (CLAUDE.md gotchas).
+    same points in the footage however fast it decodes (docs/development.md gotchas).
     Must run after the DemandMonitor it reads, like any other consumer of it.
     """
 

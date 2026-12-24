@@ -1,6 +1,6 @@
 # Status (2026-12-22)
 
-Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a pole camera detects and tracks vehicles, measures queue, arrival rate and turning split per lane, and (later) tells neighbouring junctions what is coming. It only recommends; a separate simple safety layer would drive the signals. Design is in `ARCHITECTURE.md`; repo workflow is in `CLAUDE.md`.
+Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a pole camera detects and tracks vehicles, measures queue, arrival rate and turning split per lane, and (later) tells neighbouring junctions what is coming. It only recommends; a separate simple safety layer would drive the signals. Design is in `ARCHITECTURE.md`; repo workflow is in `docs/development.md`.
 
 ## What works
 - Detection (Hailo, stock YOLOv8s), tracking, video-file input, lane zones, and demand measurement (queue, arrival rate, turning split) are built.
@@ -21,7 +21,7 @@ Parked. Vision-based traffic sensing for a Raspberry Pi 5 with a Hailo-8L NPU: a
 - All six `tests/check_*.py` pass with `.venv/bin/python` (2026-12-22, after the motion detector), including `check_motion_detector.py`, which runs `main.py --detector motion` end to end.
 
 ## How to run
-On the Pi, with `.venv/bin/python`: `main.py` (preview), `main.py --headless`, `main.py --video clip.mp4 --zones config/int-04.json`. Zones are drawn with `python3 tools/draw_zones.py --video clip.mp4 --out config/int-04.json`. Full list in `CLAUDE.md`.
+On the Pi, with `.venv/bin/python`: `main.py` (preview), `main.py --headless`, `main.py --video clip.mp4 --zones config/int-04.json`. Zones are drawn with `python3 tools/draw_zones.py --video clip.mp4 --out config/int-04.json`. Full list in `docs/development.md`.
 
 ## Needs the hardware
 - `aicam/pipeline.py` (Picamera2 camera) and `aicam/detectors/hailo_*.py` (HailoRT, `.hef` models).

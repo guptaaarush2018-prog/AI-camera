@@ -1,27 +1,27 @@
-# AI Camera — adaptive traffic signal sensing
+# Development guide
 
 Vision-based traffic sensing on a Raspberry Pi 5 + Hailo-8L NPU. A camera on a pole
 counts and tracks traffic, works out what each approach needs, and tells neighbouring
 intersections what is heading their way.
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) first — it is the design document and the source
-of truth for intent. This file covers how to work in the repo.
+Read [ARCHITECTURE.md](../ARCHITECTURE.md) first — it is the design document and the source
+of truth for intent. This file covers how to work in the repo: running it, tests, layout, conventions and gotchas.
 
 ## Current state
 
 | | |
 |---|---|
 | Detection | Built — Hailo-8L, stock YOLOv8s `.hef`, ~30 fps at 1280×720 |
-| Tracking | Built — IDs, speed, heading, unique counts ([aicam/tracking.py](aicam/tracking.py)) |
-| Video file input | Built — [aicam/video.py](aicam/video.py), makes detection repeatable |
-| Lane zones | Built — [aicam/zones.py](aicam/zones.py) + [tools/draw_zones.py](tools/draw_zones.py); key `l` also records spillback stop lines (two clicks per approach, `add_stop_line`, tested in [tests/check_draw_zones.py](tests/check_draw_zones.py)), keeps an existing `--out` file's other sections |
-| Queue / arrival rate / turning split | Built — [aicam/demand.py](aicam/demand.py); the snapshot also carries per-approach `delay_s` and `queue_m` |
-| Mac stand-in detector | Built — `--detector motion`, OpenCV MOG2 background subtraction ([aicam/detectors/motion_detector.py](aicam/detectors/motion_detector.py)); every moving blob is a "car" |
-| Homography (real units) | Built — [aicam/homography.py](aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
-| MQTT state publisher (Phase 2) | Built, fake-client tests only — [aicam/mqtt.py](aicam/mqtt.py), [docs/mqtt-schema.md](docs/mqtt-schema.md); per-approach `d` (delay) and `m` (queue metres) are in the state; `--mqtt-host` is off by default, not run against a broker. Signing, CBOR not built |
-| MQTT subscriber (Phase 2) | Built, fake-client tests only — [aicam/neighbours.py](aicam/neighbours.py): validation, 3 s stale timeout, fault/offline handling, expected arrivals per approach. Link config loads from the site JSON `neighbours` section (`load_links`). Wired into `main.py` behind `--neighbours`, feeding the advisory log only; never run against a broker |
-| Advisory log (Phase 3) | Built, fake-monitor tests and one synthetic-video run — [aicam/advisory_log.py](aicam/advisory_log.py): `AdvisoryLogger` processor, appended after `DemandMonitor` in `main.py` when the `--zones` config has a `timing` section. Every `--advise-every` seconds of source time (default 10, 0 = off) it prints one `advice t=… local cycle …: e …s, n …s (reason)` line to stderr; spillback limits come from the config. **Log only**: it has no output but stderr and drives no signal. `--neighbours` (with `--mqtt-host`) feeds it `MqttSubscriber.expected_arrivals()` and `downstream_fill()`, so a fresh linked neighbour gives `coordinated` advice; no paho, links or host means a message and `local` advice ([tests/check_advisory_neighbours.py](tests/check_advisory_neighbours.py), fake client) |
-| Signal advisory (Phase 3) | Stub built, synthetic tests only — [aicam/advisory.py](aicam/advisory.py): `advise()` splits a cycle's green across approaches from clearance time + arrival rate, raised by fresh neighbour expected arrivals (`source="coordinated"`), else `source="local"`. Clamped to min/max green, sums to cycle minus intergreen. Each need is weighted by `1 + delay_s / 60` from `DemandMonitor.delay()` (vehicle-seconds waited by the current queue), so zero delay gives the unweighted split. Spillback override: an approach whose `queue_m` (`DemandMonitor.queue_m()`, stop line to farthest stopped vehicle in metres; needs the homography and a `spillback` stop line in the site config) reaches 0.8 of its `spillback_m` limit is served first, up to max green while others keep their min; several split by storage fill. Downstream hold: `downstream_fill` (from `neighbours.downstream_fill()`: a fresh neighbour's `m` over the storage `limit_m` in the site config's `neighbours.downstream` list) at 0.8 or more holds that approach to min green; it beats the local override, and neighbours' `d` is deliberately ignored. Called from `main.py` only through the advisory log below. Min and max green binding on different approaches (3 and 4 approaches, bisection `_split`) is settled: [tests/check_advisory.py](tests/check_advisory.py) sweeps 2000 random feasible cases and every green stays in [min, max] and sums to the cycle. Neighbour config: `load_downstream` rejects a neighbour (node, approach) that is both a `links` source and a `downstream` destination; a shared node or one of our approaches on both sides is allowed (two-way road). Timing (cycle, intergreen, per-approach min/max green) loads from the optional `timing` section of the site JSON via `load_timing()`, which rejects min greens that overflow the cycle and max greens that cannot fill it; no section means callers pass the values to `advise()` themselves |
+| Tracking | Built — IDs, speed, heading, unique counts ([aicam/tracking.py](../aicam/tracking.py)) |
+| Video file input | Built — [aicam/video.py](../aicam/video.py), makes detection repeatable |
+| Lane zones | Built — [aicam/zones.py](../aicam/zones.py) + [tools/draw_zones.py](../tools/draw_zones.py); key `l` also records spillback stop lines (two clicks per approach, `add_stop_line`, tested in [tests/check_draw_zones.py](../tests/check_draw_zones.py)), keeps an existing `--out` file's other sections |
+| Queue / arrival rate / turning split | Built — [aicam/demand.py](../aicam/demand.py); the snapshot also carries per-approach `delay_s` and `queue_m` |
+| Mac stand-in detector | Built — `--detector motion`, OpenCV MOG2 background subtraction ([aicam/detectors/motion_detector.py](../aicam/detectors/motion_detector.py)); every moving blob is a "car" |
+| Homography (real units) | Built — [aicam/homography.py](../aicam/homography.py); speeds are m/s when the zone config has a `"homography"` block, px/s otherwise |
+| MQTT state publisher (Phase 2) | Built, fake-client tests only — [aicam/mqtt.py](../aicam/mqtt.py), [docs/mqtt-schema.md](mqtt-schema.md); per-approach `d` (delay) and `m` (queue metres) are in the state; `--mqtt-host` is off by default, not run against a broker. Signing, CBOR not built |
+| MQTT subscriber (Phase 2) | Built, fake-client tests only — [aicam/neighbours.py](../aicam/neighbours.py): validation, 3 s stale timeout, fault/offline handling, expected arrivals per approach. Link config loads from the site JSON `neighbours` section (`load_links`). Wired into `main.py` behind `--neighbours`, feeding the advisory log only; never run against a broker |
+| Advisory log (Phase 3) | Built, fake-monitor tests and one synthetic-video run — [aicam/advisory_log.py](../aicam/advisory_log.py): `AdvisoryLogger` processor, appended after `DemandMonitor` in `main.py` when the `--zones` config has a `timing` section. Every `--advise-every` seconds of source time (default 10, 0 = off) it prints one `advice t=… local cycle …: e …s, n …s (reason)` line to stderr; spillback limits come from the config. **Log only**: it has no output but stderr and drives no signal. `--neighbours` (with `--mqtt-host`) feeds it `MqttSubscriber.expected_arrivals()` and `downstream_fill()`, so a fresh linked neighbour gives `coordinated` advice; no paho, links or host means a message and `local` advice ([tests/check_advisory_neighbours.py](../tests/check_advisory_neighbours.py), fake client) |
+| Signal advisory (Phase 3) | Stub built, synthetic tests only — [aicam/advisory.py](../aicam/advisory.py): `advise()` splits a cycle's green across approaches from clearance time + arrival rate, raised by fresh neighbour expected arrivals (`source="coordinated"`), else `source="local"`. Clamped to min/max green, sums to cycle minus intergreen. Each need is weighted by `1 + delay_s / 60` from `DemandMonitor.delay()` (vehicle-seconds waited by the current queue), so zero delay gives the unweighted split. Spillback override: an approach whose `queue_m` (`DemandMonitor.queue_m()`, stop line to farthest stopped vehicle in metres; needs the homography and a `spillback` stop line in the site config) reaches 0.8 of its `spillback_m` limit is served first, up to max green while others keep their min; several split by storage fill. Downstream hold: `downstream_fill` (from `neighbours.downstream_fill()`: a fresh neighbour's `m` over the storage `limit_m` in the site config's `neighbours.downstream` list) at 0.8 or more holds that approach to min green; it beats the local override, and neighbours' `d` is deliberately ignored. Called from `main.py` only through the advisory log below. Min and max green binding on different approaches (3 and 4 approaches, bisection `_split`) is settled: [tests/check_advisory.py](../tests/check_advisory.py) sweeps 2000 random feasible cases and every green stays in [min, max] and sums to the cycle. Neighbour config: `load_downstream` rejects a neighbour (node, approach) that is both a `links` source and a `downstream` destination; a shared node or one of our approaches on both sides is allowed (two-way road). Timing (cycle, intergreen, per-approach min/max green) loads from the optional `timing` section of the site JSON via `load_timing()`, which rejects min greens that overflow the cycle and max greens that cannot fill it; no section means callers pass the values to `advise()` themselves |
 
 Phase 1 is functionally complete but **validated only against synthetic input** — the
 tests prove the arithmetic, not the perception. Nothing has been checked against real
@@ -77,8 +77,18 @@ python3 tests/check_tracking.py          # tracker, pure synthetic detections
 .venv/bin/python tests/check_advisory_neighbours.py  # advisory log with a fake neighbour: coordinated, then stale -> local
 ```
 
-Plain asserts, no pytest (not installed), no camera or Hailo needed — they drive the
-code with synthetic detections and a generated video file. Anything that can be tested
+Each check is a plain script of asserts, with no camera or Hailo needed — they drive the
+code with synthetic detections and a generated video file. To run them all at once:
+
+```bash
+python -m pytest tests/
+```
+
+`tests/test_checks.py` runs every `tests/check_*.py` as its own subprocess, so a new
+check is picked up with no registration and still runs as a script. CI
+([`.github/workflows/tests.yml`](../.github/workflows/tests.yml)) does the same on
+Ubuntu with only `numpy` and `opencv-python-headless` installed, since `picamera2` and
+the Hailo stack only install on a Pi. Anything that can be tested
 off-hardware should be, because hardware runs are slow to iterate and impossible to
 make deterministic. That is the main reason `VideoPipeline` exists.
 
